@@ -4,8 +4,4 @@ __pycache__/
 ./pytest_cache/
 test/
 .DS_Store
-/.idea/.gitignore
-/.idea/misc.xml
-/.idea/modules.xml
-/.idea/thai-transcript-repair.iml
-/.idea/vcs.xml
+/.idea/

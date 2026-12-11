@@ -292,6 +292,14 @@
       opacity: .6;
       cursor: progress;
     }
+
+    .preview {
+      white-space: pre-wrap;
+      margin: 0;
+      padding: .7rem;
+      font: inherit;
+      font-size: .9rem;
+    }
   </style>
 </head>
 
@@ -304,6 +312,8 @@
         repair</button>
       <button class="tab" id="tab-convert" role="tab" aria-selected="false" aria-controls="panel-convert">แปลงไฟล์ .md
         ⇄ .docx · convert</button>
+      <button class="tab" id="tab-asr" role="tab" aria-selected="false" aria-controls="panel-asr">ถอดเสียงการประชุม ·
+        transcribe</button>
     </div>
 
     <section id="panel-repair" role="tabpanel" aria-labelledby="tab-repair">
@@ -409,6 +419,48 @@
         <h2>ไฟล์ผลลัพธ์ · output file</h2>
         <div class="files" id="cfiles"></div>
         <p class="note" id="cnote"></p>
+      </section>
+    </section>
+
+    <section id="panel-asr" class="hidden" role="tabpanel" aria-labelledby="tab-asr">
+      <p class="sub">ถอดเสียงการประชุมภาษาไทยเป็นไฟล์ .md และ .docx ทำงานในเครื่องนี้ด้วย CPU ไม่ต้องต่ออินเทอร์เน็ต ·
+        offline Thai meeting transcription, CPU only</p>
+
+      <div id="asr-missing" class="card hidden">
+        <h2>ต้องติดตั้งระบบถอดเสียงก่อน · one-time setup</h2>
+        <p class="note" style="margin-top:0">ต้องดาวน์โหลดครั้งเดียว หลังจากนั้นถอดเสียงได้โดยไม่ต้องต่ออินเทอร์เน็ต ·
+          a one-time download; transcription is offline afterwards.</p>
+        <ul class="note" id="asr-needs"></ul>
+        <p class="note">โมเดล <a id="asr-model-link" target="_blank" rel="noopener">OpenThai2.1 ASR Edge</a> ของ iApp
+          Technology ใช้สัญญาอนุญาต <a id="asr-license-link" target="_blank" rel="noopener">OpenThai Community License
+            1.1</a> — ใช้ได้ฟรีสำหรับงานวิจัย การศึกษา และงานส่วนตัว ส่วนงานเชิงพาณิชย์ใช้ฟรีเฉพาะบุคคลหรือองค์กรที่มีรายได้รวมไม่เกิน
+          10 ล้านดอลลาร์สหรัฐต่อปี · free for research and personal use, and commercially for organisations earning
+          USD 10M a year or less.</p>
+        <p><button class="action" id="asr-install">ดาวน์โหลดและติดตั้งระบบถอดเสียง</button></p>
+        <p class="note hidden" id="asr-install-status"></p>
+      </div>
+
+      <div id="adrop" class="drop hidden" tabindex="0" role="button" aria-label="เลือกไฟล์เสียง">
+        <div class="big">ลากไฟล์เสียงการประชุมมาวางที่นี่ หรือคลิกเพื่อเลือกไฟล์</div>
+        <div class="small">.m4a .mp3 .wav .ogg .flac และวิดีโอ .mp4 · ประมวลผลในเครื่องนี้ ไฟล์ไม่ถูกส่งออกนอกเครื่อง</div>
+        <input type="file" id="afile"
+          accept="audio/*,video/*,.m4a,.mp3,.wav,.ogg,.oga,.opus,.flac,.aac,.wma,.amr,.mp4,.mov,.webm">
+      </div>
+
+      <div id="astatus" class="card hidden"></div>
+
+      <section id="aresult" class="card hidden">
+        <ul class="chips" id="achips"></ul>
+        <h2>ไฟล์ผลลัพธ์ · output files</h2>
+        <div class="files" id="afiles"></div>
+        <p class="note" id="anote"></p>
+      </section>
+
+      <section id="apreview-card" class="card hidden">
+        <h2>ตัวอย่างข้อความ · preview</h2>
+        <div class="queue">
+          <pre class="preview" id="apreview"></pre>
+        </div>
       </section>
     </section>
   </main>
@@ -540,7 +592,7 @@
 
     // ---- tabs -------------------------------------------------------------
 
-    const TABS = [["tab-repair", "panel-repair"], ["tab-convert", "panel-convert"]];
+    const TABS = [["tab-repair", "panel-repair"], ["tab-convert", "panel-convert"], ["tab-asr", "panel-asr"]];
 
     for (const [tabId, panelId] of TABS) {
       document.getElementById(tabId).addEventListener("click", () => {
@@ -550,7 +602,7 @@
           document.getElementById(otherTab).setAttribute("aria-selected", String(active));
           document.getElementById(otherPanel).classList.toggle("hidden", !active);
         }
-        if (panelId === "panel-convert") checkPandoc();
+        if (panelId !== "panel-repair") checkCapabilities();
       });
     }
 
@@ -570,10 +622,12 @@
     // the panel is, and a file dropped before the answer arrived would fail
     // with a pandoc error instead of the install button.
     cdrop.classList.add("hidden");
-    checkPandoc();
+    checkCapabilities();
 
-    async function checkPandoc() {
+    // One request answers for both tabs that depend on something installed.
+    async function checkCapabilities() {
       const data = await (await fetch("/capabilities")).json();
+      renderAsr(data.asr);
       pandocReady = data.pandoc;
       missing.classList.toggle("hidden", data.pandoc);
       cdrop.classList.toggle("hidden", !data.pandoc);
@@ -593,7 +647,7 @@
         const data = await response.json();
         if (!response.ok) throw new Error(data.error || "ติดตั้งไม่สำเร็จ");
         show(installStatus, `ติดตั้ง pandoc ${escapeHtml(data.version || "")} เรียบร้อย`);
-        await checkPandoc();
+        await checkCapabilities();
       } catch (err) {
         show(installStatus, `<span class="err">ไม่สำเร็จ: ${escapeHtml(err.message)}</span>`);
       } finally {
@@ -634,6 +688,111 @@
       } finally {
         busy = false;
         cdrop.classList.remove("busy");
+      }
+    }
+
+    // ---- meeting transcription ---------------------------------------------
+
+    const adrop = document.getElementById("adrop");
+    const astatus = document.getElementById("astatus");
+    const aresult = document.getElementById("aresult");
+    const apreviewCard = document.getElementById("apreview-card");
+    const asrMissing = document.getElementById("asr-missing");
+    const asrInstall = document.getElementById("asr-install");
+    const asrInstallStatus = document.getElementById("asr-install-status");
+
+    dropZone(adrop, document.getElementById("afile"), transcribe);
+
+    // Python decides what is missing; this only lists it.
+    function renderAsr(asr) {
+      asrMissing.classList.toggle("hidden", asr.ready);
+      adrop.classList.toggle("hidden", !asr.ready);
+      document.getElementById("asr-model-link").href = asr.model_url;
+      document.getElementById("asr-license-link").href = asr.license_url;
+      const needs = [];
+      if (asr.missing_packages.length) {
+        needs.push(`แพ็กเกจ Python (ประมาณ 100 MB): ${asr.missing_packages.map(escapeHtml).join(", ")}`);
+      }
+      if (!asr.docx) needs.push("pandoc สำหรับสร้างไฟล์ .docx (ประมาณ 40 MB)");
+      if (!asr.model) needs.push(`โมเดล ${escapeHtml(asr.model_name)} (ประมาณ ${asr.download_mb} MB)`);
+      if (!asr.ffmpeg && !asr.missing_packages.length) {
+        needs.push(`ffmpeg สำหรับอ่านไฟล์เสียง — ติดตั้งเองจาก <a href="https://ffmpeg.org/download.html">ffmpeg.org</a>`);
+      }
+      document.getElementById("asr-needs").innerHTML = needs.map((n) => `<li>${n}</li>`).join("");
+    }
+
+    asrInstall.addEventListener("click", async () => {
+      asrInstall.disabled = true;
+      busy = true;
+      show(asrInstallStatus, "กำลังติดตั้ง… อาจใช้เวลาหลายนาที อย่าปิดหน้านี้ (installing, this takes a few minutes)");
+      try {
+        const response = await fetch("/asr/install", { method: "POST" });
+        const data = await response.json();
+        if (!response.ok) throw new Error(data.error || "ติดตั้งไม่สำเร็จ");
+        show(asrInstallStatus, "ติดตั้งเรียบร้อย");
+        renderAsr(data);
+      } catch (err) {
+        show(asrInstallStatus, `<span class="err">ไม่สำเร็จ: ${escapeHtml(err.message)}</span>`);
+      } finally {
+        asrInstall.disabled = false;
+        busy = false;
+      }
+    });
+
+    function clock(seconds) {
+      const s = Math.floor(seconds);
+      return [Math.floor(s / 3600), Math.floor(s / 60) % 60, s % 60].map((n) => String(n).padStart(2, "0")).join(":");
+    }
+
+    async function transcribe(file) {
+      busy = true;
+      adrop.classList.add("busy");
+      aresult.classList.add("hidden");
+      apreviewCard.classList.add("hidden");
+      const began = Date.now();
+      const tick = () => show(astatus, `กำลังถอดเสียง <b>${escapeHtml(file.name)}</b> … ` +
+        `${Math.round((Date.now() - began) / 1000)} วินาที · ไฟล์ยาว 1 ชั่วโมงใช้เวลาประมาณ 1 นาที`);
+      tick();
+      const timer = setInterval(tick, 1000);
+
+      try {
+        const response = await fetch("/transcribe?name=" + encodeURIComponent(file.name),
+          { method: "POST", body: file });
+        const data = await response.json();
+        if (!response.ok) throw new Error(data.error || "เกิดข้อผิดพลาด");
+
+        const outputs = [[`${data.stem}.md`, blobUrl(data.markdown, "text/markdown")]];
+        if (data.docx !== null) {
+          const bytes = Uint8Array.from(atob(data.docx), (ch) => ch.charCodeAt(0));
+          const type = "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
+          outputs.push([`${data.stem}.docx`, URL.createObjectURL(new Blob([bytes], { type }))]);
+        }
+
+        astatus.classList.add("hidden");
+        document.getElementById("achips").innerHTML =
+          `<li class="chip">ความยาว <b>${clock(data.duration)}</b></li>` +
+          `<li class="chip">ย่อหน้า <b>${data.segments}</b></li>` +
+          `<li class="chip">ใช้เวลา <b>${data.elapsed} วินาที</b></li>`;
+        document.getElementById("afiles").innerHTML = outputs.map(([name, url], i) =>
+          `<a class="dl${i ? " ghost" : ""}" href="${url}" download="${escapeHtml(name)}">${escapeHtml(name)}</a>`
+        ).join("");
+        document.getElementById("anote").innerHTML =
+          `${escapeHtml(file.name)} · ถ้าเบราว์เซอร์ไม่ดาวน์โหลดให้อัตโนมัติ ให้กดที่ชื่อไฟล์ด้านบน` +
+          (data.docx === null
+            ? `<br><span class="err">ไม่ได้สร้าง .docx เพราะยังไม่มี pandoc — นำไฟล์ .md นี้ไปวางที่แท็บแปลงไฟล์เพื่อแปลงเป็น .docx</span>`
+            : "");
+        aresult.classList.remove("hidden");
+
+        document.getElementById("apreview").textContent = data.markdown.slice(0, 20000);
+        apreviewCard.classList.remove("hidden");
+
+        outputs.forEach(([name, url], i) => setTimeout(() => save(url, name), i * 400));
+      } catch (err) {
+        show(astatus, `<span class="err">ไม่สำเร็จ: ${escapeHtml(err.message)}</span>`);
+      } finally {
+        clearInterval(timer);
+        busy = false;
+        adrop.classList.remove("busy");
       }
     }
 

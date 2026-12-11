@@ -1,0 +1,10 @@
+# The meeting-transcription tab.  Kept apart from requirements.txt because it is
+# ~100 MB of wheels that the repair and the converter never touch: the tab's
+# install button (or `transcribe.py --install`) puts these into the running
+# interpreter, and only when someone asks for it.
+numpy>=2.0
+onnxruntime>=1.19
+sentencepiece>=0.2
+# A per-platform ffmpeg executable, used when none is on PATH.  It is what turns
+# .m4a/.mp3/.wav at any sample rate into the 16 kHz mono the model reads.
+imageio-ffmpeg>=0.5

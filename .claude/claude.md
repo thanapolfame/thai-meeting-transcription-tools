@@ -10,9 +10,14 @@ the browser front end, `resource/word.csv` the curated regression corpus.
 advisory; it is the gate.
 
 ```bash
+.venv/bin/pip install -r requirements.txt -r requirements-asr.txt   # both, for the gate
 .venv/bin/python -m mypy          # config lives in pyproject.toml
 .venv/bin/python -m pytest -q
 ```
+
+The gate needs **both** requirement files: `thairepair/speech.py` and
+`tests/test_speech.py` import NumPy, so mypy fails with import-not-found in a venv
+built from `requirements.txt` alone.
 
 The config is `[tool.mypy]` in `pyproject.toml`: `strict = true` plus
 `warn_unreachable`, covering `repair.py`, `gui.py`, `thairepair/` and `tests/`.
@@ -113,6 +118,54 @@ Uploads decode UTF-8 first, then cp874: Word and Excel on a Thai Windows
 machine still emit TIS-620, and the strictness of UTF-8 is what does the
 detecting. The report downloads with a BOM, without which Excel renders the Thai
 as mojibake.
+
+### The meeting-transcription tab
+
+The third tab turns a recording into `.md` + `.docx` with OpenThai2.1 ASR Edge
+(`iapp/OpenThai2.1-ASR-Edge-20261205`), offline and CPU only. It is split into
+three modules so that each import stays honest:
+
+- `thairepair/asr.py`: setup only, **stdlib only**. It finds the packages, the
+  model and ffmpeg, and installs them. `/capabilities` imports it on every
+  visit, so it must work in a venv that has none of them.
+- `thairepair/speech.py`: the engine. It imports NumPy at the top and is
+  imported **inside** `transcribe_upload()` and `transcribe.py`'s `main()`,
+  only after `asr.ready()`. Never import it at module level from `webgui.py`,
+  and never from the repair path.
+- `thairepair/transcript.py`: pure Markdown rendering. Both the CLI and the GUI
+  go through `speech.transcribe_recording()`, so they produce the same `.md`.
+  The `.docx` is that Markdown piped through `convert.md_to_docx`.
+
+Rules that are load-bearing:
+
+- **The ASR packages are not in `requirements.txt`.** They live in
+  `requirements-asr.txt`, because `start-gui` runs pip only when it first builds
+  `.venv`, so existing installs would never get them. The tab's button runs pip
+  in the serving interpreter instead, bootstrapping pip with `ensurepip` when
+  the venv has none. Every distribution there must also be a value in
+  `asr.PACKAGES`; a test checks this.
+- **The model is pinned** (`REVISION`, plus `MODEL_FILES` with sizes and
+  sha256). To bump it, take the new hashes from the HF tree API
+  (`lfs.oid`) and hash `meta.json` yourself, because it is not an LFS file.
+  The folder name carries the revision.
+- **The recogniser is our own typed port** of the model repo's
+  `onnx/edge_onnx.py`. Do not import the downloaded file: it is untrusted code
+  and sits outside the type gate. ONNX Runtime has no `py.typed`, so it and
+  SentencePiece load via `importlib.import_module` and their outputs are
+  pinned with `np.asarray(..., dtype=...)`. Do not use `# type: ignore` on the
+  import: under `warn_unused_ignores` it breaks the gate on a machine where the
+  package is missing. That only covers those two. NumPy is typed and imported
+  normally, which is why the gate needs `requirements-asr.txt` installed.
+- **Setup also fetches pandoc** when it is missing, because the tab promises a
+  `.docx`. This is best effort and outside `ready()`: a pandoc failure costs the
+  `.docx`, never the transcript.
+- **A zero exit status from ffmpeg is not success.** Given a trailing-index
+  `.m4a` (the usual phone recording) through a pipe, ffmpeg exits 0 after
+  "partial file". `decode_audio()` treats any stderr as failure and retries
+  from a temporary file. `test_an_m4a_with_its_index_at_the_end_is_read_whole`
+  pins this.
+- `/transcribe` has its own upload cap (`MAX_AUDIO_BYTES`, 1 GiB), because an
+  hour of `.wav` is about 600 MB.
 
 ## Testing
 

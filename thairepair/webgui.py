@@ -17,8 +17,20 @@ The converter needs pandoc, which is a binary rather than a Python package and
 so is the one thing here that may be missing.  ``GET /capabilities`` says
 whether it is, and ``POST /pandoc/install`` fetches it; the tab reports itself
 as unavailable rather than failing on upload.  See :mod:`thairepair.pandoc`.
+
+The third tab transcribes a meeting recording, offline and on the CPU:
+
+- ``POST /transcribe`` takes the raw audio and answers with JSON holding the
+  transcript as Markdown and, when pandoc is installed, the same transcript as
+  a ``.docx`` in base64.  The ``.docx`` is built here rather than in the page so
+  the decision of whether there is one stays in Python.
+- ``POST /asr/install`` installs the packages and downloads the model, and
+  ``GET /capabilities`` says which of them are missing.  See
+  :mod:`thairepair.asr`.  :mod:`thairepair.speech` needs NumPy, so it is
+  imported only inside the request that uses it, once everything is in place.
 """
 
+import base64
 import json
 import webbrowser
 from collections import Counter
@@ -29,7 +41,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, quote, urlparse
 
-from . import pandoc
+from . import asr, pandoc
 from .convert import DOCX_TYPE, MARKDOWN_TYPE, docx_to_md, has_media, md_to_docx
 from .lexicon import default_lexicon
 from .repair import Change, load_overrides, repair_text, report_csv
@@ -45,6 +57,10 @@ ENCODINGS = ("utf-8-sig", "cp874")
 #: A transcript is a text file; anything this large is a mistake, and the whole
 #: body is held in memory.
 MAX_BYTES = 32 * 1024 * 1024
+
+#: A recording is another matter: an hour of meeting is 60 MB as .m4a and over
+#: 600 MB as .wav.  It is still held in memory whole, so there is a ceiling.
+MAX_AUDIO_BYTES = 1024 * 1024 * 1024
 
 
 def decode(raw: bytes) -> tuple[str, str]:
@@ -151,6 +167,55 @@ def convert_upload(raw: bytes, name: str) -> tuple[bytes, str, str]:
     )
 
 
+def transcribe_upload(raw: bytes, name: str) -> dict[str, Any]:
+    """Transcribe one uploaded recording and build the JSON payload for the page."""
+    if not raw:
+        raise ValueError("ไฟล์ว่างเปล่า (the upload is empty)")
+    if not asr.ready():
+        raise ValueError(
+            "ยังติดตั้งระบบถอดเสียงไม่ครบ กดปุ่มติดตั้งก่อน "
+            "(speech recognition is not installed yet)"
+        )
+    # Imported here, not at the top: it needs NumPy, which this server must be
+    # able to start without, and the repair tab must never pay for.
+    from . import speech
+
+    minutes = speech.transcribe_recording(raw, name)
+    stem = name.rpartition(".")[0] or name
+
+    # ``None``, not an error, when pandoc is missing: the .md is the transcript
+    # and stands on its own, and the page says how to get the .docx as well.
+    docx: str | None = None
+    if pandoc.available():
+        docx = base64.b64encode(md_to_docx(minutes.markdown)).decode("ascii")
+
+    return {
+        "stem": stem,
+        "markdown": minutes.markdown,
+        "docx": docx,
+        "duration": round(minutes.duration, 1),
+        "segments": minutes.segments,
+        "elapsed": round(minutes.elapsed, 1),
+    }
+
+
+def asr_capabilities() -> dict[str, Any]:
+    """What the meeting tab needs to choose between a drop zone and a button."""
+    current = asr.status(refresh=True)
+    return {
+        "ready": not current.missing_packages and current.model and current.ffmpeg,
+        "missing_packages": current.missing_packages,
+        "model": current.model,
+        "ffmpeg": current.ffmpeg,
+        # Not part of "ready": without pandoc the tab still produces the .md.
+        "docx": pandoc.find() is not None,
+        "download_mb": asr.DOWNLOAD_MB,
+        "model_name": asr.MODEL_NAME,
+        "model_url": asr.MODEL_URL,
+        "license_url": asr.LICENSE_URL,
+    }
+
+
 def _unresolved_preview(changes: list[Change]) -> list[dict[str, Any]]:
     """The review queue, capped — the page shows it, it does not page through it."""
     return [
@@ -171,6 +236,15 @@ def _spell_preview(found: list[Misspelling]) -> list[dict[str, Any]]:
         }
         for item in found
     ][:50]
+
+
+def _upload_name(params: Mapping[str, list[str]]) -> str:
+    """The uploaded file's name, which the page sends in the query string."""
+    names: list[str] = params.get("name", [])
+    if not names:
+        raise ValueError("ไม่ทราบชื่อไฟล์ (the upload carried no file name)")
+    name: str = names[0]
+    return name
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -194,6 +268,7 @@ class Handler(BaseHTTPRequestHandler):
                     # False here means there is no archive to fetch for this
                     # machine, so the page must offer instructions, not a button.
                     "installable": pandoc.asset_suffix() is not None,
+                    "asr": asr_capabilities(),
                 },
             )
             return
@@ -204,12 +279,16 @@ class Handler(BaseHTTPRequestHandler):
         if url.path == "/pandoc/install":
             self._install_pandoc()
             return
-        if url.path not in ("/repair", "/convert"):
+        if url.path == "/asr/install":
+            self._install_asr()
+            return
+        if url.path not in ("/repair", "/convert", "/transcribe"):
             self._send(HTTPStatus.NOT_FOUND, b"not found", "text/plain")
             return
 
         length = int(self.headers.get("Content-Length") or 0)
-        if length > MAX_BYTES:
+        limit = MAX_AUDIO_BYTES if url.path == "/transcribe" else MAX_BYTES
+        if length > limit:
             self._error(HTTPStatus.REQUEST_ENTITY_TOO_LARGE, "ไฟล์ใหญ่เกินไป (file too large)")
             return
 
@@ -218,6 +297,10 @@ class Handler(BaseHTTPRequestHandler):
         try:
             if url.path == "/repair":
                 self._send_json(HTTPStatus.OK, repair_upload(raw, params))
+            elif url.path == "/transcribe":
+                self._send_json(
+                    HTTPStatus.OK, transcribe_upload(raw, _upload_name(params))
+                )
             else:
                 self._send_converted(raw, params)
         except ValueError as exc:
@@ -225,10 +308,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def _send_converted(self, raw: bytes, params: Mapping[str, list[str]]) -> None:
         """Answer ``/convert`` with the converted file as the body."""
-        names: list[str] = params.get("name", [])
-        if not names:
-            raise ValueError("ไม่ทราบชื่อไฟล์ (the upload carried no file name)")
-        name: str = names[0]
+        name = _upload_name(params)
 
         # Asked before converting: pandoc drops the images on the way through,
         # so afterwards there is nothing left to notice.
@@ -257,6 +337,19 @@ class Handler(BaseHTTPRequestHandler):
         self._send_json(
             HTTPStatus.OK, {"pandoc": True, "path": str(path), "version": pandoc.version()}
         )
+
+    def _install_asr(self) -> None:
+        """Install the speech packages and model, blocking like the pandoc button.
+
+        The longest wait in the app (a few minutes on a slow line), and still
+        one request: it happens once per machine, and the page says so.
+        """
+        try:
+            asr.install()
+        except ValueError as exc:
+            self._error(HTTPStatus.BAD_GATEWAY, str(exc))
+            return
+        self._send_json(HTTPStatus.OK, asr_capabilities())
 
     def _error(self, status: HTTPStatus, message: str) -> None:
         self._send_json(status, {"error": message})
@@ -311,6 +404,10 @@ def serve(host: str = "127.0.0.1", port: int = 0, open_browser: bool = True) -> 
         print("thairepair: ยังไม่มี pandoc — แท็บแปลงไฟล์จะให้กดติดตั้งก่อน (pandoc not found)")
     else:
         print(f"thairepair: พบ pandoc {installed} (converter ready)")
+    if asr.ready():
+        print(f"thairepair: พบ {asr.MODEL_NAME} (transcription ready)")
+    else:
+        print("thairepair: ยังไม่ได้ติดตั้งระบบถอดเสียง — แท็บถอดเสียงจะให้กดติดตั้งก่อน")
 
     with ThreadingHTTPServer((host, port), Handler) as httpd:
         bound: int = int(httpd.server_address[1])

@@ -1,0 +1,10 @@
+# The document-OCR tab.  Kept apart from requirements.txt for the same reason as
+# requirements-asr.txt: ~80 MB of wheels that the repair never touches, put into
+# the running interpreter by the tab's install button (or `ocr.py --install`).
+numpy>=2.0
+onnxruntime>=1.19
+# Detection geometry (contours, rotated boxes, perspective crops) and image
+# decoding.  Headless: no GUI toolkit is wanted, and it is the smaller wheel.
+opencv-python-headless>=4.8
+# Renders each PDF page to an image.  Apache-2.0/BSD, unlike PyMuPDF (AGPL).
+pypdfium2>=4.30

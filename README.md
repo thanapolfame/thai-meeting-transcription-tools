@@ -88,6 +88,38 @@ organisations need an enterprise licence from iApp before commercial use. Read
 [the licence](https://huggingface.co/iapp/OpenThai2.1-ASR-Edge-20261205/blob/main/LICENSE)
 before deploying it at work.
 
+The fourth tab, *อ่านเอกสาร*, reads a scanned document into `<name>.md` and
+`<name>.docx`. Drop in a `.pdf` (every page is read) or an image: `.png`,
+`.jpg`, `.tif` (every page of a multi-page TIFF), `.bmp` or `.webp`. It runs on
+the CPU with no internet, at about half a second a page. Paragraphs keep the
+page's line breaks, and **tables come out as Markdown tables**, so as real
+tables in Word.
+
+The recogniser is [OpenThai2.2 OCR Text](https://huggingface.co/iapp/OpenThai2.2-OCR-Text-20261127)
+from iApp Technology, Apache-2.0: a text-line detector and recogniser, about
+7 MB of ONNX. It reads **printed** Thai and English. It does not read
+handwriting, and it reads phone photos of pages poorly. **Turn a page that was
+scanned sideways or upside down before you drop it in** (a wide table printed
+landscape, say): the tab reads a page as it lies. On a two-column page, the
+columns are read one after the other only where a blank gap separates them from
+the title above. The model reads lines,
+not tables. The tab rebuilds a table from where the lines sit: rows with two or
+more cells that line up in columns. That works for ordinary ruled tables. A cell
+spanning several columns lands in its first column, and a cell that wraps onto a
+second line becomes a row of its own. Both lose layout, never text. A line of
+text between two tables, or the gap after one, ends it. Check the
+tables against the original.
+
+Its sibling OpenThai2.2 OCR Markdown reads tables as tables, merged cells
+included. It is a 2.5 GB vision-language model that needs a GPU, or a llama.cpp
+fork built from source and about a minute a page on a CPU, which is why it is
+not the one used here.
+
+The setup button installs `requirements-ocr.txt` (about 80 MB: NumPy, ONNX
+Runtime, OpenCV and pypdfium2) and downloads the pinned model into
+`~/.thairepair/ocr`, checked against its sha256. As on the meeting tab, the
+`.docx` needs pandoc.
+
 ## Usage — the command line
 
 Python 3.13 or newer.
@@ -141,10 +173,23 @@ nor `.docx`, so a batch job can tell a setup problem from a bad input.
 Exit status is `3` when the setup has not been done, and `4` when the `.md` was
 written but no `.docx` could be, because pandoc is missing.
 
-To develop on it, install both requirement files:
-`.venv/bin/pip install -r requirements.txt -r requirements-asr.txt`. Mypy
-checks `thairepair/speech.py` against NumPy's types, and `tests/test_speech.py`
-skips itself where the packages are absent.
+### Reading a scanned document
+
+`ocr.py` is the document tab on the command line.
+
+```bash
+.venv/bin/python ocr.py --install        # once per machine
+.venv/bin/python ocr.py scan.pdf         # -> scan.md, scan.docx
+.venv/bin/python ocr.py page.png -o notes.md --no-docx
+```
+
+The exit statuses are the same as `transcribe.py`'s.
+
+To develop on it, install all three requirement files:
+`.venv/bin/pip install -r requirements.txt -r requirements-asr.txt -r requirements-ocr.txt`.
+Mypy checks `thairepair/speech.py` against NumPy's types and
+`thairepair/ocr_engine.py` against OpenCV's. `tests/test_speech.py` and
+`tests/test_ocr_engine.py` skip themselves where the packages are absent.
 
 ## How it works
 

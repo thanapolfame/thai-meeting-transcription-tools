@@ -4,7 +4,7 @@ Started by ``gui.py``.  It binds to the loopback interface only — the transcri
 is read, repaired and handed back inside the one machine, and nothing is written
 to disk except by the browser's own download.
 
-The page has two tabs and one endpoint each:
+The first two tabs have one endpoint each:
 
 - ``POST /repair`` takes the raw file bytes and answers with JSON holding the
   repaired text and the report CSV, which the page saves as two downloads.
@@ -28,6 +28,16 @@ The third tab transcribes a meeting recording, offline and on the CPU:
   ``GET /capabilities`` says which of them are missing.  See
   :mod:`thairepair.asr`.  :mod:`thairepair.speech` needs NumPy, so it is
   imported only inside the request that uses it, once everything is in place.
+
+The fourth tab reads a scanned document, offline and on the CPU, the same way:
+
+- ``POST /ocr`` takes an image or a PDF and answers with JSON holding the text
+  as Markdown (tables as pipe tables) and, when pandoc is installed, a
+  ``.docx`` in base64.
+- ``POST /ocr/install`` installs the packages and downloads the model, and
+  ``GET /capabilities`` says which are missing.  See :mod:`thairepair.ocr`;
+  :mod:`thairepair.ocr_engine` needs NumPy and OpenCV, so it is imported only
+  inside the request.
 """
 
 import base64
@@ -41,7 +51,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, quote, urlparse
 
-from . import asr, pandoc
+from . import asr, ocr, pandoc
 from .convert import DOCX_TYPE, MARKDOWN_TYPE, docx_to_md, has_media, md_to_docx
 from .lexicon import default_lexicon
 from .repair import Change, load_overrides, repair_text, report_csv
@@ -61,6 +71,18 @@ MAX_BYTES = 32 * 1024 * 1024
 #: A recording is another matter: an hour of meeting is 60 MB as .m4a and over
 #: 600 MB as .wav.  It is still held in memory whole, so there is a ceiling.
 MAX_AUDIO_BYTES = 1024 * 1024 * 1024
+
+#: A scanned PDF is a picture per page: a 100-page scan at 300 DPI in colour
+#: can pass 100 MB.  The pages are rendered one at a time, but the upload is
+#: still held whole.
+MAX_DOCUMENT_BYTES = 256 * 1024 * 1024
+
+
+#: Endpoints whose uploads may exceed :data:`MAX_BYTES`.
+UPLOAD_LIMITS: dict[str, int] = {
+    "/transcribe": MAX_AUDIO_BYTES,
+    "/ocr": MAX_DOCUMENT_BYTES,
+}
 
 
 def decode(raw: bytes) -> tuple[str, str]:
@@ -199,6 +221,53 @@ def transcribe_upload(raw: bytes, name: str) -> dict[str, Any]:
     }
 
 
+def ocr_upload(raw: bytes, name: str) -> dict[str, Any]:
+    """Read one uploaded image or PDF and build the JSON payload for the page."""
+    if not raw:
+        raise ValueError("ไฟล์ว่างเปล่า (the upload is empty)")
+    if not ocr.ready():
+        raise ValueError(
+            "ยังติดตั้งระบบอ่านเอกสารไม่ครบ กดปุ่มติดตั้งก่อน "
+            "(document OCR is not installed yet)"
+        )
+    # Imported here, not at the top: it needs NumPy and OpenCV, which this
+    # server must be able to start without.
+    from . import ocr_engine
+
+    scan = ocr_engine.read_document(raw, name)
+    stem = name.rpartition(".")[0] or name
+
+    docx: str | None = None
+    if pandoc.available():
+        docx = base64.b64encode(md_to_docx(scan.markdown)).decode("ascii")
+
+    return {
+        "stem": stem,
+        "markdown": scan.markdown,
+        "docx": docx,
+        "pages": scan.pages,
+        "lines": scan.lines,
+        "tables": scan.tables,
+        "elapsed": round(scan.elapsed, 1),
+    }
+
+
+def ocr_capabilities() -> dict[str, Any]:
+    """What the document tab needs to choose between a drop zone and a button."""
+    current = ocr.status()
+    return {
+        "ready": not current.missing_packages and current.model,
+        "missing_packages": current.missing_packages,
+        "model": current.model,
+        # Not part of "ready": without pandoc the tab still produces the .md.
+        "docx": pandoc.find() is not None,
+        "download_mb": ocr.DOWNLOAD_MB,
+        "model_name": ocr.MODEL_NAME,
+        "model_url": ocr.MODEL_URL,
+        "license_url": ocr.LICENSE_URL,
+    }
+
+
 def asr_capabilities() -> dict[str, Any]:
     """What the meeting tab needs to choose between a drop zone and a button."""
     current = asr.status(refresh=True)
@@ -269,6 +338,7 @@ class Handler(BaseHTTPRequestHandler):
                     # machine, so the page must offer instructions, not a button.
                     "installable": pandoc.asset_suffix() is not None,
                     "asr": asr_capabilities(),
+                    "ocr": ocr_capabilities(),
                 },
             )
             return
@@ -282,12 +352,15 @@ class Handler(BaseHTTPRequestHandler):
         if url.path == "/asr/install":
             self._install_asr()
             return
-        if url.path not in ("/repair", "/convert", "/transcribe"):
+        if url.path == "/ocr/install":
+            self._install_ocr()
+            return
+        if url.path not in ("/repair", "/convert", "/transcribe", "/ocr"):
             self._send(HTTPStatus.NOT_FOUND, b"not found", "text/plain")
             return
 
         length = int(self.headers.get("Content-Length") or 0)
-        limit = MAX_AUDIO_BYTES if url.path == "/transcribe" else MAX_BYTES
+        limit = UPLOAD_LIMITS.get(url.path, MAX_BYTES)
         if length > limit:
             self._error(HTTPStatus.REQUEST_ENTITY_TOO_LARGE, "ไฟล์ใหญ่เกินไป (file too large)")
             return
@@ -301,6 +374,8 @@ class Handler(BaseHTTPRequestHandler):
                 self._send_json(
                     HTTPStatus.OK, transcribe_upload(raw, _upload_name(params))
                 )
+            elif url.path == "/ocr":
+                self._send_json(HTTPStatus.OK, ocr_upload(raw, _upload_name(params)))
             else:
                 self._send_converted(raw, params)
         except ValueError as exc:
@@ -350,6 +425,15 @@ class Handler(BaseHTTPRequestHandler):
             self._error(HTTPStatus.BAD_GATEWAY, str(exc))
             return
         self._send_json(HTTPStatus.OK, asr_capabilities())
+
+    def _install_ocr(self) -> None:
+        """Install the OCR packages and model, blocking like the other buttons."""
+        try:
+            ocr.install()
+        except ValueError as exc:
+            self._error(HTTPStatus.BAD_GATEWAY, str(exc))
+            return
+        self._send_json(HTTPStatus.OK, ocr_capabilities())
 
     def _error(self, status: HTTPStatus, message: str) -> None:
         self._send_json(status, {"error": message})
@@ -408,6 +492,10 @@ def serve(host: str = "127.0.0.1", port: int = 0, open_browser: bool = True) -> 
         print(f"thairepair: พบ {asr.MODEL_NAME} (transcription ready)")
     else:
         print("thairepair: ยังไม่ได้ติดตั้งระบบถอดเสียง — แท็บถอดเสียงจะให้กดติดตั้งก่อน")
+    if ocr.ready():
+        print(f"thairepair: พบ {ocr.MODEL_NAME} (document OCR ready)")
+    else:
+        print("thairepair: ยังไม่ได้ติดตั้งระบบอ่านเอกสาร — แท็บอ่านเอกสารจะให้กดติดตั้งก่อน")
 
     with ThreadingHTTPServer((host, port), Handler) as httpd:
         bound: int = int(httpd.server_address[1])

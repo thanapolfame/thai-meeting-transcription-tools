@@ -314,6 +314,8 @@
         ⇄ .docx · convert</button>
       <button class="tab" id="tab-asr" role="tab" aria-selected="false" aria-controls="panel-asr">ถอดเสียงการประชุม ·
         transcribe</button>
+      <button class="tab" id="tab-ocr" role="tab" aria-selected="false" aria-controls="panel-ocr">อ่านเอกสาร ·
+        OCR</button>
     </div>
 
     <section id="panel-repair" role="tabpanel" aria-labelledby="tab-repair">
@@ -463,6 +465,47 @@
         </div>
       </section>
     </section>
+
+    <section id="panel-ocr" class="hidden" role="tabpanel" aria-labelledby="tab-ocr">
+      <p class="sub">อ่านข้อความและตารางภาษาไทยจากรูปภาพหรือ PDF เป็นไฟล์ .md และ .docx ทำงานในเครื่องนี้ด้วย CPU
+        ไม่ต้องต่ออินเทอร์เน็ต · offline Thai OCR of images and PDFs, CPU only</p>
+
+      <div id="ocr-missing" class="card hidden">
+        <h2>ต้องติดตั้งระบบอ่านเอกสารก่อน · one-time setup</h2>
+        <p class="note" style="margin-top:0">ต้องดาวน์โหลดครั้งเดียว หลังจากนั้นอ่านเอกสารได้โดยไม่ต้องต่ออินเทอร์เน็ต ·
+          a one-time download; OCR is offline afterwards.</p>
+        <ul class="note" id="ocr-needs"></ul>
+        <p class="note">โมเดล <a id="ocr-model-link" target="_blank" rel="noopener">OpenThai2.2 OCR Text</a> ของ iApp
+          Technology ใช้สัญญาอนุญาต <a id="ocr-license-link" target="_blank" rel="noopener">Apache-2.0</a>
+          ใช้ได้ทั้งงานส่วนตัวและเชิงพาณิชย์ · free for any use under Apache-2.0.</p>
+        <p><button class="action" id="ocr-install">ดาวน์โหลดและติดตั้งระบบอ่านเอกสาร</button></p>
+        <p class="note hidden" id="ocr-install-status"></p>
+      </div>
+
+      <div id="odrop" class="drop hidden" tabindex="0" role="button" aria-label="เลือกรูปภาพหรือ PDF">
+        <div class="big">ลากรูปภาพหรือไฟล์ PDF มาวางที่นี่ หรือคลิกเพื่อเลือกไฟล์</div>
+        <div class="small">.pdf .png .jpg .tif .bmp .webp · เอกสารพิมพ์ ไม่รองรับลายมือ ·
+          ประมวลผลในเครื่องนี้ ไฟล์ไม่ถูกส่งออกนอกเครื่อง</div>
+        <input type="file" id="ofile"
+          accept="application/pdf,image/*,.pdf,.png,.jpg,.jpeg,.tif,.tiff,.bmp,.webp">
+      </div>
+
+      <div id="ostatus" class="card hidden"></div>
+
+      <section id="oresult" class="card hidden">
+        <ul class="chips" id="ochips"></ul>
+        <h2>ไฟล์ผลลัพธ์ · output files</h2>
+        <div class="files" id="ofiles"></div>
+        <p class="note" id="onote"></p>
+      </section>
+
+      <section id="opreview-card" class="card hidden">
+        <h2>ตัวอย่างข้อความ · preview</h2>
+        <div class="queue">
+          <pre class="preview" id="opreview"></pre>
+        </div>
+      </section>
+    </section>
   </main>
 
   <script>
@@ -592,7 +635,8 @@
 
     // ---- tabs -------------------------------------------------------------
 
-    const TABS = [["tab-repair", "panel-repair"], ["tab-convert", "panel-convert"], ["tab-asr", "panel-asr"]];
+    const TABS = [["tab-repair", "panel-repair"], ["tab-convert", "panel-convert"], ["tab-asr", "panel-asr"],
+      ["tab-ocr", "panel-ocr"]];
 
     for (const [tabId, panelId] of TABS) {
       document.getElementById(tabId).addEventListener("click", () => {
@@ -628,6 +672,7 @@
     async function checkCapabilities() {
       const data = await (await fetch("/capabilities")).json();
       renderAsr(data.asr);
+      renderOcr(data.ocr);
       pandocReady = data.pandoc;
       missing.classList.toggle("hidden", data.pandoc);
       cdrop.classList.toggle("hidden", !data.pandoc);
@@ -793,6 +838,104 @@
         clearInterval(timer);
         busy = false;
         adrop.classList.remove("busy");
+      }
+    }
+
+    // ---- document OCR -----------------------------------------------------
+
+    const odrop = document.getElementById("odrop");
+    const ostatus = document.getElementById("ostatus");
+    const oresult = document.getElementById("oresult");
+    const opreviewCard = document.getElementById("opreview-card");
+    const ocrMissing = document.getElementById("ocr-missing");
+    const ocrInstall = document.getElementById("ocr-install");
+    const ocrInstallStatus = document.getElementById("ocr-install-status");
+
+    dropZone(odrop, document.getElementById("ofile"), readDocument);
+
+    // The same choice as the meeting tab: a drop zone when everything is in
+    // place, otherwise a list of what the button will fetch.
+    function renderOcr(ocr) {
+      ocrMissing.classList.toggle("hidden", ocr.ready);
+      odrop.classList.toggle("hidden", !ocr.ready);
+      document.getElementById("ocr-model-link").href = ocr.model_url;
+      document.getElementById("ocr-license-link").href = ocr.license_url;
+      const needs = [];
+      if (ocr.missing_packages.length) {
+        needs.push(`แพ็กเกจ Python (ประมาณ 80 MB): ${ocr.missing_packages.map(escapeHtml).join(", ")}`);
+      }
+      if (!ocr.docx) needs.push("pandoc สำหรับสร้างไฟล์ .docx (ประมาณ 40 MB)");
+      if (!ocr.model) needs.push(`โมเดล ${escapeHtml(ocr.model_name)} (ประมาณ ${ocr.download_mb} MB)`);
+      document.getElementById("ocr-needs").innerHTML = needs.map((n) => `<li>${n}</li>`).join("");
+    }
+
+    ocrInstall.addEventListener("click", async () => {
+      ocrInstall.disabled = true;
+      show(ocrInstallStatus, "กำลังติดตั้ง… อาจใช้เวลาหลายนาที อย่าปิดหน้านี้ (installing, this takes a few minutes)");
+      try {
+        const response = await fetch("/ocr/install", { method: "POST" });
+        const data = await response.json();
+        if (!response.ok) throw new Error(data.error || "เกิดข้อผิดพลาด");
+        show(ocrInstallStatus, "ติดตั้งเรียบร้อย");
+        await checkCapabilities();
+      } catch (err) {
+        show(ocrInstallStatus, `<span class="err">ไม่สำเร็จ: ${escapeHtml(err.message)}</span>`);
+      } finally {
+        ocrInstall.disabled = false;
+      }
+    });
+
+    async function readDocument(file) {
+      busy = true;
+      odrop.classList.add("busy");
+      oresult.classList.add("hidden");
+      opreviewCard.classList.add("hidden");
+      const began = Date.now();
+      const tick = () => show(ostatus, `กำลังอ่าน <b>${escapeHtml(file.name)}</b> … ` +
+        `${Math.round((Date.now() - began) / 1000)} วินาที · ประมาณ 1 วินาทีต่อหน้า`);
+      tick();
+      const timer = setInterval(tick, 1000);
+
+      try {
+        const response = await fetch("/ocr?name=" + encodeURIComponent(file.name),
+          { method: "POST", body: file });
+        const data = await response.json();
+        if (!response.ok) throw new Error(data.error || "เกิดข้อผิดพลาด");
+
+        const outputs = [[`${data.stem}.md`, blobUrl(data.markdown, "text/markdown")]];
+        if (data.docx !== null) {
+          const bytes = Uint8Array.from(atob(data.docx), (ch) => ch.charCodeAt(0));
+          const type = "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
+          outputs.push([`${data.stem}.docx`, URL.createObjectURL(new Blob([bytes], { type }))]);
+        }
+
+        ostatus.classList.add("hidden");
+        document.getElementById("ochips").innerHTML =
+          `<li class="chip">หน้า <b>${data.pages}</b></li>` +
+          `<li class="chip">บรรทัด <b>${data.lines}</b></li>` +
+          `<li class="chip">ตาราง <b>${data.tables}</b></li>` +
+          `<li class="chip">ใช้เวลา <b>${data.elapsed} วินาที</b></li>`;
+        document.getElementById("ofiles").innerHTML = outputs.map(([name, url], i) =>
+          `<a class="dl${i ? " ghost" : ""}" href="${url}" download="${escapeHtml(name)}">${escapeHtml(name)}</a>`
+        ).join("");
+        document.getElementById("onote").innerHTML =
+          `${escapeHtml(file.name)} · ตารางจัดจากตำแหน่งของข้อความ ควรตรวจทานกับต้นฉบับ · ` +
+          `ถ้าเบราว์เซอร์ไม่ดาวน์โหลดให้อัตโนมัติ ให้กดที่ชื่อไฟล์ด้านบน` +
+          (data.docx === null
+            ? `<br><span class="err">ไม่ได้สร้าง .docx เพราะยังไม่มี pandoc — นำไฟล์ .md นี้ไปวางที่แท็บแปลงไฟล์เพื่อแปลงเป็น .docx</span>`
+            : "");
+        oresult.classList.remove("hidden");
+
+        document.getElementById("opreview").textContent = data.markdown.slice(0, 20000);
+        opreviewCard.classList.remove("hidden");
+
+        outputs.forEach(([name, url], i) => setTimeout(() => save(url, name), i * 400));
+      } catch (err) {
+        show(ostatus, `<span class="err">ไม่สำเร็จ: ${escapeHtml(err.message)}</span>`);
+      } finally {
+        clearInterval(timer);
+        busy = false;
+        odrop.classList.remove("busy");
       }
     }
 

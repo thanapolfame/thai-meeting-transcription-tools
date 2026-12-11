@@ -31,21 +31,17 @@ is done nothing here touches the network again: transcription is offline and
 runs on the CPU.
 """
 
-import hashlib
 import importlib
 import importlib.util
-import os
 import shutil
 import subprocess
-import sys
-import urllib.error
-import urllib.request
 from collections.abc import Callable
 from functools import lru_cache
 from pathlib import Path
 from typing import NamedTuple
 
-from . import pandoc
+from . import fetch, pandoc
+from .fetch import ModelFile as ModelFile  # re-exported: callers name it asr.ModelFile
 
 #: The model, pinned.  Edge is the CPU build of OpenThai2.1 ASR: 33 million
 #: parameters, whole-utterance (not streaming), no PyTorch needed.
@@ -70,21 +66,6 @@ PACKAGES: dict[str, str] = {
     "sentencepiece": "sentencepiece",
     "imageio_ffmpeg": "imageio-ffmpeg",
 }
-
-#: Generous: the downloads are large and a slow office line is the usual case.
-TIMEOUT = 60
-
-#: pip may build nothing here, but it does fetch ~100 MB.
-PIP_TIMEOUT = 30 * 60
-
-
-class ModelFile(NamedTuple):
-    """One file of the pinned revision, with what it must hash to."""
-
-    name: str
-    size: int
-    sha256: str
-
 
 #: The TDT head's files: the encoder, the decoder+joint network, the features'
 #: filterbank and window, the tokenizer and the settings.  ``ctc.onnx`` (117 MB)
@@ -131,26 +112,12 @@ class Status(NamedTuple):
 
 def missing_packages() -> list[str]:
     """Distributions from ``requirements-asr.txt`` that cannot be imported."""
-    # A package pip installed into this process since start-up is invisible to
-    # the import system until its caches are dropped.
-    importlib.invalidate_caches()
-    return [
-        dist for module, dist in PACKAGES.items() if importlib.util.find_spec(module) is None
-    ]
+    return fetch.missing(PACKAGES)
 
 
 def model_installed() -> bool:
-    """Whether every model file is in place at its published size.
-
-    The size is the check here and the hash is checked at download time:
-    hashing 140 MB on every visit to the tab would make the page sluggish to
-    open, and a file that was written whole and then truncated changes size.
-    """
-    for item in MODEL_FILES:
-        path = MODEL_DIR / item.name
-        if not path.is_file() or path.stat().st_size != item.size:
-            return False
-    return True
+    """Whether every model file is in place at its published size."""
+    return fetch.installed(MODEL_DIR, MODEL_FILES)
 
 
 def _runs(path: Path) -> bool:
@@ -209,94 +176,12 @@ def ready() -> bool:
 
 def _pip_install(report: Callable[[str], None]) -> None:
     """Install ``requirements-asr.txt`` into the interpreter running this code."""
-    if importlib.util.find_spec("pip") is None:
-        # A venv made by uv, or by ``python -m venv --without-pip``, has no pip.
-        # ensurepip ships with CPython and needs no network.
-        report("กำลังเตรียม pip (bootstrapping pip)…")
-        subprocess.run(
-            [sys.executable, "-m", "ensurepip", "--upgrade"],
-            capture_output=True,
-            timeout=PIP_TIMEOUT,
-            check=False,
-        )
-
-    report("กำลังติดตั้งแพ็กเกจ (installing packages, ~100 MB)…")
-    try:
-        result = subprocess.run(
-            [
-                sys.executable,
-                "-m",
-                "pip",
-                "install",
-                "--disable-pip-version-check",
-                "--quiet",
-                "-r",
-                str(REQUIREMENTS),
-            ],
-            capture_output=True,
-            timeout=PIP_TIMEOUT,
-            check=False,
-        )
-    except subprocess.TimeoutExpired as exc:
-        raise ValueError("ติดตั้งแพ็กเกจนานเกินไป (pip timed out)") from exc
-
-    if result.returncode != 0:
-        detail = result.stderr.decode("utf-8", "replace").strip().splitlines()[-5:]
-        raise ValueError(
-            "ติดตั้งแพ็กเกจไม่สำเร็จ (pip install failed): " + " / ".join(detail)
-        )
-    still = missing_packages()
-    if still:
-        raise ValueError(
-            f"ติดตั้งแล้วแต่ยังโหลดไม่ได้ (installed but not importable): {', '.join(still)}"
-        )
+    fetch.pip_install(REQUIREMENTS, PACKAGES, "~100 MB", report)
 
 
 def _download(item: ModelFile, report: Callable[[str], None]) -> None:
-    """Fetch one model file, verify it, and move it into place.
-
-    It is written beside its final name and renamed only once the hash
-    matches, so an interrupted download never leaves a file that
-    :func:`model_installed` would accept.
-    """
-    url = f"{MODEL_URL}/resolve/{REVISION}/onnx/{item.name}"
-    target = MODEL_DIR / item.name
-    partial = target.with_name(target.name + ".part")
-    digest = hashlib.sha256()
-    read = 0
-    shown = -1
-
-    try:
-        with urllib.request.urlopen(url, timeout=TIMEOUT) as response:
-            with partial.open("wb") as handle:
-                while chunk := response.read(1024 * 1024):
-                    read += len(chunk)
-                    if read > item.size:
-                        raise ValueError(
-                            f"ไฟล์ {item.name} ใหญ่ผิดปกติ (larger than published)"
-                        )
-                    digest.update(chunk)
-                    handle.write(chunk)
-                    percent = read * 100 // item.size
-                    if percent // 10 != shown:
-                        shown = percent // 10
-                        report(f"{item.name} {percent}%")
-    except (urllib.error.URLError, OSError) as exc:
-        partial.unlink(missing_ok=True)
-        raise ValueError(
-            "ดาวน์โหลดโมเดลไม่สำเร็จ ตรวจสอบการเชื่อมต่ออินเทอร์เน็ต "
-            f"(could not download {item.name}): {exc}"
-        ) from exc
-    except ValueError:
-        partial.unlink(missing_ok=True)
-        raise
-
-    if read != item.size or digest.hexdigest() != item.sha256:
-        partial.unlink(missing_ok=True)
-        raise ValueError(
-            f"ไฟล์ {item.name} ที่ดาวน์โหลดมาไม่ตรงกับต้นฉบับ (checksum mismatch)"
-        )
-    os.replace(partial, target)
+    """Fetch one model file into :data:`MODEL_DIR`, verified (see :mod:`.fetch`)."""
+    fetch.download(f"{MODEL_URL}/resolve/{REVISION}/onnx/{item.name}", MODEL_DIR, item, report)
 
 
 def install(progress: Callable[[str], None] | None = None) -> Path:

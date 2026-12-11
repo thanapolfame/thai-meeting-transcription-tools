@@ -10,14 +10,15 @@ the browser front end, `resource/word.csv` the curated regression corpus.
 advisory; it is the gate.
 
 ```bash
-.venv/bin/pip install -r requirements.txt -r requirements-asr.txt   # both, for the gate
+.venv/bin/pip install -r requirements.txt -r requirements-asr.txt -r requirements-ocr.txt   # all three, for the gate
 .venv/bin/python -m mypy          # config lives in pyproject.toml
 .venv/bin/python -m pytest -q
 ```
 
-The gate needs **both** requirement files: `thairepair/speech.py` and
-`tests/test_speech.py` import NumPy, so mypy fails with import-not-found in a venv
-built from `requirements.txt` alone.
+The gate needs **all three** requirement files: `thairepair/speech.py` and
+`tests/test_speech.py` import NumPy, and `thairepair/ocr_engine.py` and
+`tests/test_ocr_engine.py` import NumPy and OpenCV, so mypy fails with
+import-not-found in a venv built from `requirements.txt` alone.
 
 The config is `[tool.mypy]` in `pyproject.toml`: `strict = true` plus
 `warn_unreachable`, covering `repair.py`, `gui.py`, `thairepair/` and `tests/`.
@@ -166,6 +167,45 @@ Rules that are load-bearing:
   pins this.
 - `/transcribe` has its own upload cap (`MAX_AUDIO_BYTES`, 1 GiB), because an
   hour of `.wav` is about 600 MB.
+
+### The document-OCR tab
+
+The fourth tab reads an image or PDF into `.md` + `.docx` with OpenThai2.2 OCR
+Text (`iapp/OpenThai2.2-OCR-Text-20261127`, Apache-2.0), offline and CPU only.
+It is split the same three ways as the meeting tab:
+
+- `thairepair/ocr.py`: setup only, **stdlib only**, imported by `/capabilities`.
+  It and `asr.py` share `thairepair/fetch.py` (pip, verified downloads).
+- `thairepair/ocr_engine.py`: the engine. NumPy and OpenCV at the top, imported
+  only inside `ocr_upload()` and `ocr.py`'s `main()`, after `ocr.ready()`.
+- `thairepair/document.py`: pure layout and Markdown: Thai clean-up, the table
+  heuristic and rendering. Test layout changes here, with synthetic `Piece`s.
+
+Rules that are load-bearing:
+
+- **The Markdown model was rejected on purpose.** OpenThai2.2 OCR Markdown reads
+  tables natively, but on a CPU it needs PyTorch with `trust_remote_code`, which
+  runs downloaded code, or a llama.cpp fork built from source. Tables are
+  rebuilt from line geometry in `document.py` instead. Keep that heuristic
+  lossless: it may misplace text in a table, never drop it.
+- **The engine is our own typed port** of the model repo's
+  `runtime/line_engine.py`, like the speech recogniser. Do not import or run
+  the downloaded runtime; the model folder holds only ONNX files and the
+  character list. Left out: page orientation (`_sideways`), floating-mark
+  reattachment, the ๙ classifier (`judge9.onnx`), dewarping and the banded
+  column split (`_banded_columns`). DB's unclip is done as rectangle
+  growth, which is why pyclipper is not a dependency.
+- **Recogniser batches are bounded by width** (`_batches`, `REC_PAD_LIMIT`). A
+  lone table digit batched with full lines is mostly padding and misreads ("1"
+  as "$"), which drops it. `test_no_crop_is_padded_far_past_its_own_width` pins
+  this.
+- **OpenCV is typed** (it ships `py.typed`) and is imported normally.
+  ONNX Runtime and pypdfium2 are not; they load via `importlib.import_module`.
+  pdfium is not thread-safe, so every call into it holds `_PDFIUM`.
+- **The `.docx` keeps tables because they are pipe tables.** pandoc drops raw
+  HTML tables when it writes `.docx`, so never emit `<table>` in the Markdown.
+- `/ocr` has its own upload cap (`MAX_DOCUMENT_BYTES`, 256 MiB) in
+  `UPLOAD_LIMITS`.
 
 ## Testing
 

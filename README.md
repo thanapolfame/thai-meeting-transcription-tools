@@ -59,6 +59,35 @@ touched. A `pandoc` already on `PATH` is used in preference to it. Images in a
 Word document are dropped on the way to Markdown, and the page says so when it
 happens.
 
+The third tab, *ถอดเสียงการประชุม*, transcribes a Thai meeting recording into
+`<name>.md` and `<name>.docx`. Drop in an `.m4a`, `.mp3`, `.wav`, `.ogg`,
+`.flac` or even an `.mp4` of the meeting. It runs on this machine's CPU, with
+no GPU and no internet: an hour of audio takes about a minute on a recent
+laptop. The transcript is split into paragraphs at the speakers' pauses, each
+stamped with the time it starts (`**[00:12:34]**`), so a passage can be checked
+against the recording.
+
+The recogniser is [OpenThai2.1 ASR Edge](https://huggingface.co/iapp/OpenThai2.1-ASR-Edge-20261205)
+from iApp Technology: 33 million parameters, run through ONNX Runtime. What it
+writes is plain Thai with **no punctuation and no speaker labels**, and it
+spells numbers out as words. Treat the output as a draft to review. Accuracy
+drops sharply on a far-away microphone: put the recorder near the people
+talking.
+
+The first visit offers a one-time setup button. It installs the packages in
+`requirements-asr.txt` (about 100 MB, with an ffmpeg bundled for machines that
+have none) and downloads the model, about 140 MB, into `~/.thairepair/asr`. The
+model is pinned to one revision and every file is checked against its sha256.
+The `.docx` needs pandoc from the converter tab; without it only the `.md` is
+produced, and the page says so.
+
+The model is under the **OpenThai Community License 1.1**, not an open-source
+licence. It is free for research, teaching and personal use, and commercially
+for individuals and organisations earning USD 10 million a year or less. Larger
+organisations need an enterprise licence from iApp before commercial use. Read
+[the licence](https://huggingface.co/iapp/OpenThai2.1-ASR-Edge-20261205/blob/main/LICENSE)
+before deploying it at work.
+
 ## Usage — the command line
 
 Python 3.13 or newer.
@@ -98,6 +127,24 @@ the direction; there is nothing else it could mean.
 
 Exit status is `3` when pandoc is missing and `2` when the file is neither `.md`
 nor `.docx`, so a batch job can tell a setup problem from a bad input.
+
+### Transcribing a meeting
+
+`transcribe.py` is the meeting tab on the command line.
+
+```bash
+.venv/bin/python transcribe.py --install      # once per machine
+.venv/bin/python transcribe.py meeting.m4a    # -> meeting.md, meeting.docx
+.venv/bin/python transcribe.py meeting.m4a -o notes.md --no-docx
+```
+
+Exit status is `3` when the setup has not been done, and `4` when the `.md` was
+written but no `.docx` could be, because pandoc is missing.
+
+To develop on it, install both requirement files:
+`.venv/bin/pip install -r requirements.txt -r requirements-asr.txt`. Mypy
+checks `thairepair/speech.py` against NumPy's types, and `tests/test_speech.py`
+skips itself where the packages are absent.
 
 ## How it works
 

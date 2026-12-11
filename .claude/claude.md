@@ -1,8 +1,11 @@
 # thairepair — working notes
 
 Repairs Thai ASR transcripts corrupted by an over-eager inverse-text-
-normalization step. `thairepair/` is the library, `repair.py` the CLI, `gui.py`
-the browser front end, `resource/word.csv` the curated regression corpus.
+normalization step, and also converts `.md ⇄ .docx` and transcribes meeting
+recordings.
+`thairepair/` is the library; `repair.py`, `convert.py` and `transcribe.py` are
+the three CLIs, `gui.py` the browser front end for all of them,
+`resource/word.csv` the curated regression corpus.
 
 ## Code standard: strict type checking
 
@@ -20,7 +23,8 @@ The gate needs **both** requirement files: `thairepair/speech.py` and
 built from `requirements.txt` alone.
 
 The config is `[tool.mypy]` in `pyproject.toml`: `strict = true` plus
-`warn_unreachable`, covering `repair.py`, `gui.py`, `thairepair/` and `tests/`.
+`warn_unreachable`, covering `repair.py`, `gui.py`, `convert.py`, `transcribe.py`,
+`thairepair/` and `tests/`.
 A module inside `thairepair/` is covered the moment it exists; a new script at
 the root has to be listed in `files` by hand. Do not put anything in an exclude
 list, and do not relax a setting to make an error go away.

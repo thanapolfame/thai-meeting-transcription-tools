@@ -1,7 +1,16 @@
-# thai-asr-transcript
+# thai-meeting-transcription-tools
 
-Repairs Thai transcripts in which number-word syllables were rewritten as
-Arabic digits.
+Tools for Thai transcripts, offline on your own machine, from a browser window
+or the command line:
+
+| tool | tab | script |
+| --- | --- | --- |
+| repair a transcript damaged by number conversion (below) | *ซ่อมไฟล์* | `repair.py` |
+| convert between `.md` and `.docx` | *แปลงไฟล์ .md ⇄ .docx* | `convert.py` |
+| transcribe a meeting recording | *ถอดเสียงการประชุม* | `transcribe.py` |
+
+The repair, which this project started as, undoes the damage described next:
+number-word syllables rewritten as Arabic digits.
 
 ## The bug this undoes
 
@@ -33,8 +42,9 @@ For anyone who would rather not open a terminal:
 | Linux | run `./start-gui.sh` |
 
 The first launch builds `.venv` and installs the dependencies — a few minutes,
-once. After that it opens a page in the default browser: drag a `.txt`
-transcript onto it and the two outputs, `<name>.fixed.txt` and
+once. After that it opens a page in the default browser. On the first tab,
+*ซ่อมไฟล์*, drag a
+`.txt` transcript onto it and the two outputs, `<name>.fixed.txt` and
 `<name>.report.csv`, download by themselves. Unresolved digits are listed on the
 page as a review queue, and the checkboxes under *ตัวเลือกขั้นสูง* are the CLI
 flags below. Ticking *ออกรายงานคำที่สะกดผิด* adds a third download,
@@ -42,9 +52,11 @@ flags below. Ticking *ออกรายงานคำที่สะกดผ�
 
 Input may be UTF-8 or TIS-620/cp874 — whichever Word or Excel produced. The
 report is written with a BOM so Excel opens the Thai correctly. The server binds
-to `127.0.0.1` and holds the file in memory only; nothing leaves the machine and
-nothing is written to disk except the browser's own downloads. Close the
-terminal window it opened to stop it.
+to `127.0.0.1` and your files never leave the machine. They are held in memory,
+and results reach disk only as the browser's own downloads. The one exception is
+a recording ffmpeg cannot read from memory (typically a phone's `.m4a`), which
+is written to a temporary file and deleted as soon as it has been decoded. Close
+the terminal window it opened to stop it.
 
 The second tab, *แปลงไฟล์ .md ⇄ .docx*, converts between Markdown and Word in
 either direction — drop a `.md` and a `.docx` downloads, drop a `.docx` and a
@@ -78,8 +90,9 @@ The first visit offers a one-time setup button. It installs the packages in
 `requirements-asr.txt` (about 100 MB, with an ffmpeg bundled for machines that
 have none) and downloads the model, about 140 MB, into `~/.thairepair/asr`. The
 model is pinned to one revision and every file is checked against its sha256.
-The `.docx` needs pandoc from the converter tab; without it only the `.md` is
-produced, and the page says so.
+The `.docx` needs pandoc, so setup downloads that too (about 40 MB) if the
+machine has none. Should that download fail, transcription still works but
+produces only the `.md`, and the page says so.
 
 The model is under the **OpenThai Community License 1.1**, not an open-source
 licence. It is free for research, teaching and personal use, and commercially
@@ -133,7 +146,7 @@ nor `.docx`, so a batch job can tell a setup problem from a bad input.
 `transcribe.py` is the meeting tab on the command line.
 
 ```bash
-.venv/bin/python transcribe.py --install      # once per machine
+.venv/bin/python transcribe.py --install      # once per machine, pandoc included
 .venv/bin/python transcribe.py meeting.m4a    # -> meeting.md, meeting.docx
 .venv/bin/python transcribe.py meeting.m4a -o notes.md --no-docx
 ```
@@ -362,7 +375,8 @@ are re-read per run.
 ```
 
 The code is annotated throughout and checked under `mypy --strict`, configured
-in `pyproject.toml`. Both gates have to be green:
+in `pyproject.toml`. Both gates have to be green, in a venv with both
+requirement files installed:
 
 ```bash
 .venv/bin/python -m mypy

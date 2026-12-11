@@ -27,6 +27,7 @@ import os
 import subprocess
 import tempfile
 import time
+from collections.abc import Sequence
 from datetime import datetime
 from functools import lru_cache
 from itertools import pairwise
@@ -37,6 +38,7 @@ import numpy as np
 import numpy.typing as npt
 
 from . import asr
+from .speakers import Turn, plan_regions
 from .transcript import Segment, render_markdown
 
 #: Mono float32 samples at :data:`SAMPLE_RATE`.
@@ -321,6 +323,99 @@ def decode_audio(raw: bytes) -> Audio:
     return samples
 
 
+#: Loudness is measured in 25 ms windows every 10 ms.
+_HOP = SAMPLE_RATE // 100
+_WIN = int(0.025 * SAMPLE_RATE)
+
+
+def _loudness(
+    audio: Audio,
+) -> tuple[npt.NDArray[np.float64], npt.NDArray[np.bool_]]:
+    """Per-10 ms loudness in dB, and which frames count as quiet.
+
+    "Quiet" is judged against the recording itself (8 dB over its
+    10th-percentile loudness, or 35 dB under its 95th), so a noisy room and a
+    quiet one both split sensibly.  The energy comes from a running sum of
+    squares, so an hour of audio costs one pass rather than 360,000 slices.
+    """
+    n = max(1 + (len(audio) - _WIN) // _HOP, 1)
+    running = np.concatenate(([0.0], np.cumsum(audio.astype(np.float64) ** 2)))
+    starts = np.arange(n) * _HOP
+    ends = np.minimum(starts + _WIN, len(audio))
+    energy = (running[ends] - running[starts]) / np.maximum(ends - starts, 1)
+    loudness: npt.NDArray[np.float64] = np.asarray(
+        20 * np.log10(np.sqrt(energy + 1e-12) + 1e-9), dtype=np.float64
+    )
+    threshold = max(
+        float(np.percentile(loudness, 10)) + 8.0,
+        float(np.percentile(loudness, 95)) - 35.0,
+    )
+    quiet: npt.NDArray[np.bool_] = loudness < threshold
+    return loudness, quiet
+
+
+def _longest_pause(
+    quiet: npt.NDArray[np.bool_], lo: int, hi: int
+) -> tuple[int | None, int]:
+    """The middle frame of the longest quiet run in ``[lo, hi)``, and its length."""
+    best: int | None = None
+    best_len = 0
+    run = 0
+    for i in range(max(lo, 0), min(hi, len(quiet))):
+        if quiet[i]:
+            run += 1
+            if run > best_len:
+                best_len, best = run, i - run // 2
+        else:
+            run = 0
+    return best, best_len
+
+
+#: How far a change of speaker may move to land on a pause, in seconds.  The
+#: diarizer was measured misplacing changes by up to 2.5 s on Thai speech.
+SNAP_S = 3.0
+
+#: The shortest quiet run that counts as a pause, in seconds.
+PAUSE_S = 0.25
+
+
+def snap_to_pauses(audio: Audio, regions: Sequence[Turn]) -> list[Turn]:
+    """Move each change of speaker to the longest pause within :data:`SNAP_S`.
+
+    People take turns at pauses, and the diarizer's own boundaries can land
+    mid-sentence.  A cut there does double damage: the words either side go to
+    the wrong person, and the recogniser, handed half a word, mis-hears it.
+    Where no pause of :data:`PAUSE_S` is near, or the whole window reads as
+    quiet (so nothing marks a pause), the cut stays where it was.  A
+    cut never moves past the middle of a neighbouring region, so the order of
+    speakers cannot change.
+    """
+    if len(regions) < 2:
+        return list(regions)
+    _, quiet = _loudness(audio)
+    frame = _HOP / SAMPLE_RATE
+
+    cuts: list[float] = []
+    for before, after in pairwise(regions):
+        cut = after.start
+        floor = max((before.start + before.end) / 2, cut - SNAP_S)
+        ceiling = min((after.start + after.end) / 2, cut + SNAP_S)
+        lo, hi = max(int(floor / frame), 0), min(int(ceiling / frame), len(quiet))
+        best, best_len = _longest_pause(quiet, lo, hi)
+        # A "pause" that fills the whole window is no evidence: it means the
+        # loudness threshold never told speech from silence here.
+        if best is not None and best_len * frame >= PAUSE_S and best_len < hi - lo:
+            cut = best * frame
+        cuts.append(max(cut, cuts[-1] if cuts else 0.0))
+
+    edges = [regions[0].start, *cuts, regions[-1].end]
+    return [
+        Turn(start, end, region.speaker)
+        for (start, end), region in zip(pairwise(edges), regions)
+        if end > start
+    ]
+
+
 def split_at_pauses(
     audio: Audio, max_s: float = MAX_PIECE_S, pause_s: float = 0.25
 ) -> list[int]:
@@ -336,37 +431,16 @@ def split_at_pauses(
     per-frame loudness comes from a running sum of squares, so an hour of audio
     costs one pass rather than 360,000 slices.
     """
-    hop, win = SAMPLE_RATE // 100, int(0.025 * SAMPLE_RATE)
-    n = max(1 + (len(audio) - win) // hop, 1)
+    hop = _HOP
+    loudness, quiet = _loudness(audio)
+    n = len(loudness)
     min_s = max_s * 0.6
-
-    running = np.concatenate(([0.0], np.cumsum(audio.astype(np.float64) ** 2)))
-    starts = np.arange(n) * hop
-    ends = np.minimum(starts + win, len(audio))
-    energy = (running[ends] - running[starts]) / np.maximum(ends - starts, 1)
-    loudness: npt.NDArray[np.float64] = np.asarray(
-        20 * np.log10(np.sqrt(energy + 1e-12) + 1e-9), dtype=np.float64
-    )
-    threshold = max(
-        float(np.percentile(loudness, 10)) + 8.0,
-        float(np.percentile(loudness, 95)) - 35.0,
-    )
-    quiet = loudness < threshold
 
     cuts: list[int] = []
     t0 = 0
     while (n - t0) * 0.01 > max_s:
         lo, hi = t0 + int(min_s * 100), t0 + int(max_s * 100)
-        best: int | None = None
-        best_len = 0
-        run = 0
-        for i in range(lo, hi):
-            if quiet[i]:
-                run += 1
-                if run > best_len:
-                    best_len, best = run, i - run // 2
-            else:
-                run = 0
+        best, best_len = _longest_pause(quiet, lo, hi)
         if best is None or best_len < int(pause_s * 100):
             smoothed = np.convolve(loudness[lo:hi], np.ones(20) / 20, mode="valid")
             best = lo + int(smoothed.argmin()) + 10
@@ -375,20 +449,50 @@ def split_at_pauses(
     return cuts
 
 
-def transcribe(audio: Audio) -> list[Segment]:
-    """Recognise a whole recording, one piece per pause-bounded stretch."""
-    model = recognizer()
+def _pieces(audio: Audio, start: int, end: int) -> list[tuple[int, int]]:
+    """``[start, end)`` as pieces of at most :data:`MAX_PIECE_S`, cut at pauses.
+
+    The cuts are found in the slice, so they come back relative to it and are
+    shifted by ``start`` here: the offsets out are offsets into ``audio``.
+    """
     limit = int(MAX_PIECE_S * SAMPLE_RATE)
-    cuts = split_at_pauses(audio) if len(audio) > limit else []
-    bounds = [0, *cuts, len(audio)]
+    cuts = split_at_pauses(audio[start:end]) if end - start > limit else []
+    bounds = [start, *(start + cut for cut in cuts), end]
+    return list(pairwise(bounds))
+
+
+def transcribe(audio: Audio, regions: Sequence[Turn] = ()) -> list[Segment]:
+    """Recognise a whole recording.
+
+    Without ``regions``, one paragraph per pause-bounded stretch.  With them
+    (from :func:`thairepair.speakers.plan_regions`) each speaker region is
+    recognised on its own, so a paragraph never spans a change of speaker, and
+    a region longer than :data:`MAX_PIECE_S` is cut at its pauses as before.
+    """
+    model = recognizer()
+    spans: list[tuple[int, int, int | None]] = (
+        [
+            (start, end, region.speaker)
+            for region in regions
+            for start, end in _pieces(
+                audio,
+                round(region.start * SAMPLE_RATE),
+                min(round(region.end * SAMPLE_RATE), len(audio)),
+            )
+        ]
+        if regions
+        else [(start, end, None) for start, end in _pieces(audio, 0, len(audio))]
+    )
 
     segments: list[Segment] = []
-    for start, end in pairwise(bounds):
+    for start, end, speaker in spans:
         if end - start < MIN_PIECE_SAMPLES:
             continue
         text = model.text(audio[start:end]).strip()
         if text:
-            segments.append(Segment(start / SAMPLE_RATE, end / SAMPLE_RATE, text))
+            segments.append(
+                Segment(start / SAMPLE_RATE, end / SAMPLE_RATE, text, speaker)
+            )
     return segments
 
 
@@ -401,16 +505,41 @@ class Minutes(NamedTuple):
     elapsed: float
 
 
-def transcribe_recording(raw: bytes, source: str, when: datetime | None = None) -> Minutes:
+def transcribe_recording(
+    raw: bytes,
+    source: str,
+    when: datetime | None = None,
+    *,
+    speakers: bool = False,
+    num_speakers: int | None = None,
+) -> Minutes:
     """The whole pipeline, bytes in, Markdown out.
 
     Both the GUI and ``transcribe.py`` come through here, so they produce the
-    same ``.md`` from the same recording.
+    same ``.md`` from the same recording.  ``speakers`` asks for each paragraph
+    to be labelled with who said it; ``num_speakers`` says how many there are,
+    and ``None`` leaves that to the clustering.  Asking for speakers without the
+    extra installed is an error, never a quietly unlabelled transcript.
     """
+    if speakers and not asr.diarize_ready():
+        raise ValueError(
+            "ยังไม่ได้ติดตั้งส่วนแยกผู้พูด กดปุ่มติดตั้งก่อน "
+            "(speaker diarization is not installed)"
+        )
     began = time.perf_counter()
     audio = decode_audio(raw)
-    segments = transcribe(audio)
     duration = len(audio) / SAMPLE_RATE
+
+    regions: list[Turn] = []
+    if speakers:
+        # Imported here: sherpa-onnx is an optional extra, and a transcript
+        # without speakers must never need it.
+        from .diarize import speaker_turns
+
+        planned = plan_regions(speaker_turns(audio, SAMPLE_RATE, num_speakers), duration)
+        regions = snap_to_pauses(audio, planned)
+
+    segments = transcribe(audio, regions)
     markdown = render_markdown(
         segments,
         source=source,

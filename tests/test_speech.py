@@ -20,6 +20,7 @@ import numpy as np  # noqa: E402
 import numpy.typing as npt  # noqa: E402
 
 from thairepair import asr, speech  # noqa: E402
+from thairepair.speakers import Turn, plan_regions  # noqa: E402
 
 needs_ffmpeg = pytest.mark.skipif(asr.find_ffmpeg() is None, reason="no ffmpeg")
 needs_model = pytest.mark.skipif(not asr.ready(), reason="speech model not installed")
@@ -167,3 +168,129 @@ def test_spoken_thai_is_transcribed(tmp_path: Path) -> None:
     assert minutes.segments == 1
     assert "ที่ประชุม" in minutes.markdown
     assert "งบประมาณ" in minutes.markdown
+
+
+# --- speakers -----------------------------------------------------------------
+
+
+def test_pieces_of_a_long_region_are_offsets_into_the_whole_recording() -> None:
+    """``split_at_pauses`` answers relative to the slice it is given."""
+    pieces: list[npt.NDArray[np.float32]] = []
+    for _ in range(12):
+        pieces += [_tone(8.0), _silence(1.0)]
+    audio = np.concatenate([_silence(50.0), *pieces])
+    start = 50 * RATE
+
+    spans = speech._pieces(audio, start, len(audio))
+
+    assert spans[0][0] == start and spans[-1][1] == len(audio)
+    assert all(a[1] == b[0] for a, b in zip(spans, spans[1:]))
+    for begin, _ in spans[1:]:
+        assert float(np.abs(audio[begin - 800 : begin + 800]).max()) == 0.0
+
+
+def test_a_misplaced_change_of_speaker_moves_to_the_pause() -> None:
+    """The diarizer put the change at 8.0 s; the people swapped at 10.3-10.9 s."""
+    audio = np.concatenate(
+        [_silence(2.0), _tone(8.3), _silence(0.6), _tone(8.0), _silence(2.0)]
+    )
+    regions = [Turn(0.0, 8.0, 1), Turn(8.0, len(audio) / RATE, 2)]
+
+    snapped = speech.snap_to_pauses(audio, regions)
+
+    assert [r.speaker for r in snapped] == [1, 2]
+    assert 10.3 <= snapped[0].end <= 10.9
+    assert snapped[0].end == snapped[1].start
+
+
+def test_a_change_with_no_pause_nearby_stays_put() -> None:
+    audio = np.concatenate([_silence(2.0), _tone(20.0), _silence(2.0)])
+    regions = [Turn(0.0, 12.0, 1), Turn(12.0, 24.0, 2)]
+    assert speech.snap_to_pauses(audio, regions) == regions
+
+
+def test_a_window_that_is_all_quiet_is_no_evidence_of_a_pause() -> None:
+    """With no silence anywhere, the loudness floor is the speech itself."""
+    audio = _tone(20.0)
+    regions = [Turn(0.0, 10.0, 1), Turn(10.0, 20.0, 2)]
+    assert speech.snap_to_pauses(audio, regions) == regions
+
+
+needs_speakers = pytest.mark.skipif(
+    not asr.diarize_ready(), reason="speaker diarization not installed"
+)
+
+
+@needs_speakers
+@pytest.mark.skipif(shutil.which("say") is None, reason="needs macOS speech synthesis")
+def test_three_voices_are_told_apart(tmp_path: Path) -> None:
+    """A synthetic meeting: macOS's two Thai voices plus one pitched down.
+
+    Each voice needs about ten seconds of speech in all before its voiceprint
+    stands apart; with less, the two stock voices merge.
+
+    Runs the recogniser and the diarizer in one process, which is also what
+    keeps the two bundled ONNX Runtimes honest about coexisting.  Scored as the
+    share of speech time attributed to the right person, after mapping each
+    numbered speaker to the voice it overlaps most.
+    """
+    voices = subprocess.run(["say", "-v", "?"], capture_output=True, text=True).stdout
+    thai = [line.split()[0] for line in voices.splitlines() if "th_TH" in line]
+    if len(thai) < 2:
+        pytest.skip("needs two Thai voices")
+    ffmpeg = asr.find_ffmpeg()
+    assert ffmpeg is not None
+
+    script = [
+        (thai[0], False, "สวัสดีครับทุกท่าน วันนี้เราจะประชุมเรื่องงบประมาณประจำปี ขอเริ่มที่ฝ่ายการเงินก่อนเลยครับ"),
+        (thai[1], False, "ขอบคุณค่ะ ไตรมาสที่สามรายได้เพิ่มขึ้นร้อยละสิบห้า แต่ค่าใช้จ่ายด้านบุคลากรก็สูงขึ้นเช่นกันค่ะ"),
+        (thai[0], True, "ผมขอเสริมนะครับ ฝ่ายไอทีต้องการงบเพิ่มสำหรับระบบใหม่ ประมาณสองล้านบาทครับ"),
+        (thai[0], False, "เข้าใจครับ แล้วระบบใหม่นี้จะเสร็จเมื่อไหร่ครับ"),
+        (thai[0], True, "คาดว่าภายในไตรมาสแรกของปีหน้าครับ ถ้าได้รับอนุมัติภายในเดือนนี้"),
+        (thai[1], False, "ฝ่ายการเงินเห็นด้วยค่ะ แต่ขอให้แบ่งจ่ายเป็นสองงวดเพื่อลดความเสี่ยงค่ะ"),
+        (thai[0], False, "ดีครับ ที่ประชุมมีมติเห็นชอบ และมอบหมายให้ฝ่ายไอทีจัดทำแผนการดำเนินงานครับ"),
+        (thai[1], False, "รับทราบค่ะ จะส่งรายละเอียดงบประมาณให้ภายในวันศุกร์นี้ค่ะ"),
+    ]
+    clips: list[npt.NDArray[np.float32]] = []
+    truth: list[tuple[float, float, str]] = []
+    clock = 0.0
+    for i, (voice, low, line) in enumerate(script):
+        spoken = tmp_path / f"{i}.aiff"
+        subprocess.run(["say", "-v", voice, "-o", str(spoken), line], check=True)
+        raw = spoken.read_bytes()
+        if low:
+            pitched = tmp_path / f"{i}.wav"
+            subprocess.run(
+                [str(ffmpeg), "-loglevel", "error", "-i", str(spoken), "-af",
+                 "asetrate=22050*0.78,aresample=22050,atempo=1.28", str(pitched)],
+                check=True,
+            )
+            raw = pitched.read_bytes()
+        clip = speech.decode_audio(raw)
+        truth.append((clock, clock + len(clip) / RATE, f"{voice}{'-low' if low else ''}"))
+        clips += [clip, _silence(0.6)]
+        clock += len(clip) / RATE + 0.6
+    audio = np.concatenate(clips)
+
+    from thairepair.diarize import speaker_turns
+
+    regions = speech.snap_to_pauses(
+        audio, plan_regions(speaker_turns(audio, RATE), len(audio) / RATE)
+    )
+    segments = speech.transcribe(audio, regions)
+
+    assert {r.speaker for r in regions} == {1, 2, 3}
+    overlap: dict[tuple[int, str], float] = {}
+    for region in regions:
+        for start, end, who in truth:
+            shared = max(0.0, min(region.end, end) - max(region.start, start))
+            overlap[(region.speaker, who)] = overlap.get((region.speaker, who), 0.0) + shared
+    best = {
+        speaker: max((v, who) for (s, who), v in overlap.items() if s == speaker)[1]
+        for speaker in {r.speaker for r in regions}
+    }
+    right = sum(v for (s, who), v in overlap.items() if best[s] == who)
+    spoken_time = sum(end - start for start, end, _ in truth)
+    assert right / spoken_time >= 0.9, (right / spoken_time, regions)
+    assert any("งบประมาณ" in s.text for s in segments)
+    assert all(s.speaker in {1, 2, 3} for s in segments)

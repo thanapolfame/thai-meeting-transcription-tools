@@ -167,6 +167,40 @@ Rules that are load-bearing:
 - `/transcribe` has its own upload cap (`MAX_AUDIO_BYTES`, 1 GiB), because an
   hour of `.wav` is about 600 MB.
 
+#### Speaker labels (optional)
+
+The *แยกผู้พูด* option runs sherpa-onnx diarization (pyannote segmentation 3.0
+plus a 3D-Speaker ERes2Net voiceprint model) before recognition.
+
+- **A second extra.** It needs `requirements-diarize.txt`, `asr.DIARIZE_PACKAGES`
+  and `asr.DIARIZE_FILES`, which follow the same pinning and sync-test rules as
+  the ASR ones. It is **never part of `ready()`**: `diarize_ready()` implies
+  `ready()`, never the reverse, and `install_diarization()` refuses to run
+  before the ASR setup.
+- **Import discipline.** `thairepair/diarize.py` loads `sherpa_onnx` with
+  `importlib` (it has no type stubs, so the gate passes without it installed).
+  It is imported only inside `transcribe_recording()`, and only when speakers
+  are asked for. `thairepair/speakers.py` is pure and holds the planner.
+- **Two ONNX Runtimes in one process.** sherpa-onnx bundles its own runtime
+  beside pip's `onnxruntime`. Both were checked loading in either order with
+  identical output; `test_three_voices_are_told_apart` keeps that honest.
+- **The wire ids are `speakers` and `num_speakers`.** The count is validated
+  by `webgui.speaker_count()` before any work starts. Blank means automatic;
+  the valid range is 1 to `MAX_SPEAKERS`.
+- **Boundaries are snapped.** The diarizer misplaces changes of speaker by up
+  to about 2.5 s on Thai. `speech.snap_to_pauses()` moves each change to the
+  longest pause within `SNAP_S`, and leaves it alone when the whole window reads
+  as quiet, because then there is no evidence of a pause.
+- **The clustering threshold is 0.5** (`diarize.THRESHOLD`). Measured on
+  synthetic meetings: 0.6 merged two of three voices, and 0.4 gained nothing.
+- **Why ERes2Net-base.** CAM++ (zh/en advanced) is about twice as fast (about
+  1.7 against 3.7 min/h for the embedding pass) and as accurate when the number
+  of speakers is given. But when guessing the count, it collapsed a short
+  3-voice meeting to 2 speakers at 0.5 and to 1 at 0.6. Most users leave the
+  count blank, so robustness of the guess won. ERes2NetV2 was twice as slow
+  and worse; WeSpeaker ResNet34 scored 82% where ERes2Net-base scored 100%.
+  Swapping models means new `DIARIZE_FILES` entries and a new `DIARIZE_DIR`.
+
 ## Testing
 
 `tests/test_repair.py` is parametrized over `resource/word.csv` and asserts, for

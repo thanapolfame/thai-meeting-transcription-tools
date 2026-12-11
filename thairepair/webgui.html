@@ -440,6 +440,22 @@
         <p class="note hidden" id="asr-install-status"></p>
       </div>
 
+      <div id="aopts" class="card hidden">
+        <div class="opts" style="margin-top:0">
+          <label class="opt"><input type="checkbox" id="speakers"><span>แยกผู้พูด<span class="en">label each
+                paragraph with who said it (ผู้พูด 1, ผู้พูด 2, …) — takes about five times longer</span></span></label>
+          <label class="opt hidden" id="num-speakers-row"><span>จำนวนผู้พูด
+              <input type="number" id="num_speakers" min="1" max="20" placeholder="อัตโนมัติ" style="width:6rem">
+              <span class="en">leave blank to detect automatically; giving the number is more reliable</span></span></label>
+        </div>
+        <div id="diarize-missing" class="hidden">
+          <p class="note">การแยกผู้พูดต้องดาวน์โหลดเพิ่มครั้งเดียว: แพ็กเกจ sherpa-onnx และโมเดลแยกเสียงผู้พูด (โมเดลประมาณ
+            <span id="diarize-mb">46</span> MB) · speaker labels need a one-time extra download.</p>
+          <p><button class="action" id="diarize-install">ดาวน์โหลดส่วนแยกผู้พูด</button></p>
+          <p class="note hidden" id="diarize-install-status"></p>
+        </div>
+      </div>
+
       <div id="adrop" class="drop hidden" tabindex="0" role="button" aria-label="เลือกไฟล์เสียง">
         <div class="big">ลากไฟล์เสียงการประชุมมาวางที่นี่ หรือคลิกเพื่อเลือกไฟล์</div>
         <div class="small">.m4a .mp3 .wav .ogg .flac และวิดีโอ .mp4 · ประมวลผลในเครื่องนี้ ไฟล์ไม่ถูกส่งออกนอกเครื่อง</div>
@@ -701,12 +717,52 @@
     const asrInstall = document.getElementById("asr-install");
     const asrInstallStatus = document.getElementById("asr-install-status");
 
+    const speakersBox = document.getElementById("speakers");
+    const diarizeMissing = document.getElementById("diarize-missing");
+    const diarizeInstall = document.getElementById("diarize-install");
+    const diarizeInstallStatus = document.getElementById("diarize-install-status");
+    let asrState = null;          // the last /capabilities answer for this tab
+
     dropZone(adrop, document.getElementById("afile"), transcribe);
+
+    // Ticking "speakers" before the extra is installed hides the drop zone
+    // behind its install button: a transcript asked for with speakers must
+    // never quietly come back without them.
+    function updateSpeakerUi() {
+      if (!asrState) return;
+      const want = speakersBox.checked;
+      document.getElementById("num-speakers-row").classList.toggle("hidden", !want);
+      const blocked = want && !asrState.diarize.ready;
+      diarizeMissing.classList.toggle("hidden", !blocked);
+      document.getElementById("diarize-mb").textContent = asrState.diarize.download_mb;
+      adrop.classList.toggle("hidden", !asrState.ready || blocked);
+    }
+    speakersBox.addEventListener("change", updateSpeakerUi);
+
+    diarizeInstall.addEventListener("click", async () => {
+      diarizeInstall.disabled = true;
+      busy = true;
+      show(diarizeInstallStatus, "กำลังดาวน์โหลด… อาจใช้เวลาสักครู่ (downloading)");
+      try {
+        const response = await fetch("/diarize/install", { method: "POST" });
+        const data = await response.json();
+        if (!response.ok) throw new Error(data.error || "ติดตั้งไม่สำเร็จ");
+        show(diarizeInstallStatus, "ติดตั้งเรียบร้อย");
+        renderAsr(data);
+      } catch (err) {
+        show(diarizeInstallStatus, `<span class="err">ไม่สำเร็จ: ${escapeHtml(err.message)}</span>`);
+      } finally {
+        diarizeInstall.disabled = false;
+        busy = false;
+      }
+    });
 
     // Python decides what is missing; this only lists it.
     function renderAsr(asr) {
+      asrState = asr;
       asrMissing.classList.toggle("hidden", asr.ready);
-      adrop.classList.toggle("hidden", !asr.ready);
+      document.getElementById("aopts").classList.toggle("hidden", !asr.ready);
+      updateSpeakerUi();
       document.getElementById("asr-model-link").href = asr.model_url;
       document.getElementById("asr-license-link").href = asr.license_url;
       const needs = [];
@@ -750,14 +806,20 @@
       aresult.classList.add("hidden");
       apreviewCard.classList.add("hidden");
       const began = Date.now();
+      const params = new URLSearchParams({ name: file.name });
+      // The ids are the wire format, as on the repair tab.
+      params.set("speakers", speakersBox.checked ? "1" : "0");
+      if (speakersBox.checked) params.set("num_speakers", document.getElementById("num_speakers").value);
+      const estimate = speakersBox.checked
+        ? "แยกผู้พูดด้วย ไฟล์ยาว 1 ชั่วโมงใช้เวลาประมาณ 5–6 นาที"
+        : "ไฟล์ยาว 1 ชั่วโมงใช้เวลาประมาณ 1 นาที";
       const tick = () => show(astatus, `กำลังถอดเสียง <b>${escapeHtml(file.name)}</b> … ` +
-        `${Math.round((Date.now() - began) / 1000)} วินาที · ไฟล์ยาว 1 ชั่วโมงใช้เวลาประมาณ 1 นาที`);
+        `${Math.round((Date.now() - began) / 1000)} วินาที · ${estimate}`);
       tick();
       const timer = setInterval(tick, 1000);
 
       try {
-        const response = await fetch("/transcribe?name=" + encodeURIComponent(file.name),
-          { method: "POST", body: file });
+        const response = await fetch("/transcribe?" + params, { method: "POST", body: file });
         const data = await response.json();
         if (!response.ok) throw new Error(data.error || "เกิดข้อผิดพลาด");
 

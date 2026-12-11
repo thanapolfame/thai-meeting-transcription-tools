@@ -1,0 +1,4 @@
+# Optional: telling speakers apart in the meeting tab ("แยกผู้พูด").  Installed by
+# the tab's second button or `transcribe.py --install-speakers`, never by
+# start-gui.  Pinned below 3: its config class names are the API we call.
+sherpa-onnx>=2.0.4,<3

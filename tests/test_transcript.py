@@ -18,6 +18,9 @@ from thairepair.transcript import Segment, clock, escape, render_markdown
 
 WHEN = datetime(2026, 12, 11, 9, 30)
 
+#: Never fetched: every test that downloads replaces ``urlopen``.
+URL = "https://example.invalid/meta.json"
+
 
 # --- rendering --------------------------------------------------------------
 
@@ -60,6 +63,16 @@ def test_a_recording_with_no_speech_says_so() -> None:
     assert "ไม่พบเสียงพูด" in text
 
 
+def test_diarized_paragraphs_name_their_speaker() -> None:
+    segments = [Segment(0.0, 8.6, "สวัสดีครับ", 1), Segment(8.6, 17.5, "ขอบคุณค่ะ", 2)]
+    text = render_markdown(segments, source="m.wav", duration=17.5, model="m", when=WHEN)
+
+    assert "**[00:00:00] ผู้พูด 1:** สวัสดีครับ" in text
+    assert "**[00:00:08] ผู้พูด 2:** ขอบคุณค่ะ" in text
+    assert "| ผู้พูด | 2 คน (แยกอัตโนมัติ) |" in text
+    assert "ไม่แยกผู้พูด" not in text  # the caveat must not contradict the labels
+
+
 def test_a_name_without_an_extension_is_its_own_title() -> None:
     text = render_markdown([], source="recording", duration=1.0, model="m", when=WHEN)
     assert text.startswith("# บันทึกการประชุม · recording\n")
@@ -73,6 +86,26 @@ def test_requirements_file_lists_every_package_the_tab_checks() -> None:
     listed = asr.REQUIREMENTS.read_text(encoding="utf-8")
     for dist in asr.PACKAGES.values():
         assert f"\n{dist}>=" in listed, dist
+
+
+def test_diarize_requirements_list_every_package_it_checks() -> None:
+    listed = asr.DIARIZE_REQUIREMENTS.read_text(encoding="utf-8")
+    for dist in asr.DIARIZE_PACKAGES.values():
+        assert f"\n{dist}>=" in listed, dist
+
+
+def test_diarization_is_never_part_of_plain_readiness() -> None:
+    """Adding it to the ASR lists would mark every finished setup incomplete."""
+    assert not set(asr.DIARIZE_PACKAGES) & set(asr.PACKAGES)
+    assert "sherpa" not in asr.REQUIREMENTS.read_text(encoding="utf-8")
+
+
+def test_diarization_install_needs_speech_recognition_first(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(asr, "ready", lambda: False)
+    with pytest.raises(ValueError, match="install speech recognition first"):
+        asr.install_diarization()
 
 
 def test_the_download_size_shown_matches_the_pinned_files() -> None:
@@ -113,11 +146,11 @@ def test_a_download_that_hashes_wrong_leaves_nothing_behind(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(asr, "MODEL_DIR", tmp_path)
-    item = asr.ModelFile("meta.json", 4, "0" * 64)
+    item = asr.ModelFile("meta.json", 4, "0" * 64, URL)
     _serve(monkeypatch, b"evil")
 
     with pytest.raises(ValueError, match="checksum"):
-        asr._download(item, lambda message: None)
+        asr._download(item, tmp_path, lambda message: None)
     assert list(tmp_path.iterdir()) == []
 
 
@@ -125,11 +158,11 @@ def test_a_download_larger_than_published_is_cut_off(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(asr, "MODEL_DIR", tmp_path)
-    item = asr.ModelFile("meta.json", 2, "0" * 64)
+    item = asr.ModelFile("meta.json", 2, "0" * 64, URL)
     _serve(monkeypatch, b"far too long")
 
     with pytest.raises(ValueError):
-        asr._download(item, lambda message: None)
+        asr._download(item, tmp_path, lambda message: None)
     assert list(tmp_path.iterdir()) == []
 
 
@@ -138,10 +171,10 @@ def test_a_verified_download_lands_under_its_own_name(
 ) -> None:
     monkeypatch.setattr(asr, "MODEL_DIR", tmp_path)
     body = b'{"n_fft": 512}'
-    item = asr.ModelFile("meta.json", len(body), hashlib.sha256(body).hexdigest())
+    item = asr.ModelFile("meta.json", len(body), hashlib.sha256(body).hexdigest(), URL)
     _serve(monkeypatch, body)
 
-    asr._download(item, lambda message: None)
+    asr._download(item, tmp_path, lambda message: None)
     assert [p.name for p in tmp_path.iterdir()] == ["meta.json"]
     assert (tmp_path / "meta.json").read_bytes() == body
 
@@ -157,7 +190,7 @@ def test_install_does_not_refetch_files_already_in_place(
 
     fetched: list[str] = []
 
-    def download(item: asr.ModelFile, report: Any) -> None:
+    def download(item: asr.ModelFile, folder: Path, report: Any) -> None:
         fetched.append(item.name)
 
     monkeypatch.setattr(asr, "_download", download)
@@ -184,14 +217,48 @@ def test_capabilities_name_everything_the_page_reads() -> None:
         "model_name",
         "model_url",
         "license_url",
+        "diarize",
     }
     assert isinstance(caps["ready"], bool)
+    assert set(caps["diarize"]) == {"ready", "missing_packages", "model", "download_mb"}
 
 
 def test_an_upload_before_setup_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(asr, "ready", lambda: False)
     with pytest.raises(ValueError, match="not installed"):
         webgui.transcribe_upload(b"RIFF....", "meeting.wav")
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"), [("", None), ("  ", None), ("1", 1), ("3", 3), ("20", 20)]
+)
+def test_the_speaker_count_box(value: str, expected: int | None) -> None:
+    assert webgui.speaker_count({"num_speakers": [value]}) == expected
+
+
+@pytest.mark.parametrize("value", ["0", "21", "-2", "three", "2.5"])
+def test_a_bad_speaker_count_is_refused(value: str) -> None:
+    with pytest.raises(ValueError, match="1-20"):
+        webgui.speaker_count({"num_speakers": [value]})
+
+
+def test_a_bad_speaker_count_is_refused_before_any_work(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(asr, "ready", lambda: True)
+    params = {"speakers": ["1"], "num_speakers": ["x"]}
+    with pytest.raises(ValueError, match="1-20"):
+        webgui.transcribe_upload(b"audio", "m.wav", params)
+
+
+def test_speakers_without_the_extra_is_an_error_not_a_plain_transcript(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    pytest.importorskip("numpy")
+    monkeypatch.setattr(asr, "ready", lambda: True)
+    monkeypatch.setattr(asr, "diarize_ready", lambda: False)
+    with pytest.raises(ValueError, match="diarization is not installed"):
+        webgui.transcribe_upload(b"audio", "m.wav", {"speakers": ["1"]})
 
 
 def test_an_empty_upload_is_refused() -> None:

@@ -19,11 +19,16 @@ from typing import NamedTuple
 
 
 class Segment(NamedTuple):
-    """One stretch of speech between two pauses, with its offsets in seconds."""
+    """One paragraph of speech, with its offsets in seconds.
+
+    ``speaker`` is the 1-based speaker number when the recording was
+    diarized, and ``None`` when it was not.
+    """
 
     start: float
     end: float
     text: str
+    speaker: int | None = None
 
 
 #: Characters Markdown would read as syntax.  The tokenizer produces Thai,
@@ -52,6 +57,23 @@ def render_markdown(
 ) -> str:
     """The whole transcript: a title, a details table, a caveat, the text."""
     stem = source.rpartition(".")[0] or source
+    speakers = sorted({s.speaker for s in segments if s.speaker is not None})
+    details: list[str] = []
+    if speakers:
+        details.append(f"| ผู้พูด | {len(speakers)} คน (แยกอัตโนมัติ) |")
+        caveat = (
+            "> ถอดความและแยกผู้พูดอัตโนมัติด้วยคอมพิวเตอร์ในเครื่อง ไม่มีเครื่องหมายวรรคตอน "
+            "ผู้พูดระบุเป็นหมายเลขตามลักษณะเสียง ไม่ใช่ชื่อจริง "
+            "และอาจสลับผิดช่วงที่เปลี่ยนคนพูดหรือพูดพร้อมกัน ควรตรวจทานก่อนนำไปใช้ · "
+            "machine transcript; speakers are numbered by voice, not named, and may "
+            "be wrong where people overlap; review before use."
+        )
+    else:
+        caveat = (
+            "> ถอดความอัตโนมัติด้วยคอมพิวเตอร์ในเครื่อง ไม่มีเครื่องหมายวรรคตอน "
+            "และไม่แยกผู้พูด ควรตรวจทานก่อนนำไปใช้ · "
+            "machine transcript, no punctuation or speaker labels; review before use."
+        )
     lines: list[str] = [
         f"# บันทึกการประชุม · {escape(stem)}",
         "",
@@ -60,11 +82,10 @@ def render_markdown(
         f"| ไฟล์เสียง | {escape(source)} |",
         f"| ความยาว | {clock(duration)} |",
         f"| ถอดความเมื่อ | {when:%Y-%m-%d %H:%M} |",
+        *details,
         f"| โมเดล | {escape(model)} |",
         "",
-        "> ถอดความอัตโนมัติด้วยคอมพิวเตอร์ในเครื่อง ไม่มีเครื่องหมายวรรคตอน "
-        "และไม่แยกผู้พูด ควรตรวจทานก่อนนำไปใช้ · "
-        "machine transcript, no punctuation or speaker labels; review before use.",
+        caveat,
         "",
         "## บทถอดความ",
         "",
@@ -72,5 +93,6 @@ def render_markdown(
     if not segments:
         lines += ["*ไม่พบเสียงพูดในไฟล์นี้ · no speech was recognised.*", ""]
     for segment in segments:
-        lines += [f"**[{clock(segment.start)}]** {escape(segment.text)}", ""]
+        who = "" if segment.speaker is None else f" ผู้พูด {segment.speaker}:"
+        lines += [f"**[{clock(segment.start)}]{who}** {escape(segment.text)}", ""]
     return "\n".join(lines)

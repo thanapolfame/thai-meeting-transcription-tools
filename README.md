@@ -88,6 +88,35 @@ organisations need an enterprise licence from iApp before commercial use. Read
 [the licence](https://huggingface.co/iapp/OpenThai2.1-ASR-Edge-20261205/blob/main/LICENSE)
 before deploying it at work.
 
+#### Telling the speakers apart
+
+Ticking *แยกผู้พูด* labels each paragraph with who said it:
+`**[00:12:34] ผู้พูด 2:**`. The speakers are numbered in the order they first
+speak; the program cannot know their names, so replace the numbers in the
+document. If you know how many people took part, enter it in *จำนวนผู้พูด*:
+the count is otherwise guessed and may come out one too many or too few.
+
+This is a separate, one-time download: the
+[sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) package (Apache-2.0), the
+[pyannote segmentation 3.0](https://huggingface.co/pyannote/segmentation-3.0)
+model (MIT) and the [3D-Speaker](https://github.com/modelscope/3D-Speaker)
+ERes2Net voiceprint model (Apache-2.0). The models come to about 46 MB, saved in `~/.thairepair/diarize` and
+checked against pinned sha256s. It is offered only after speech recognition is
+set up, and transcription without speakers never needs it.
+
+Expect it to be about five times slower: an hour of audio takes 5–6 minutes.
+For recordings longer than about half an hour, use the command line: the page
+gets nothing back until the whole job is done, and a browser that gives up
+waiting loses the result. The labels go wrong when:
+
+- two people have similar voices: they may be merged into one speaker;
+- someone says only a word or two in the whole meeting: they are folded into a
+  neighbour;
+- people talk over each other: the paragraph goes to whoever started it.
+
+A change of speaker is moved to the nearest pause, within three seconds, so a
+sentence is not split between two people.
+
 ## Usage — the command line
 
 Python 3.13 or newer.
@@ -138,8 +167,17 @@ nor `.docx`, so a batch job can tell a setup problem from a bad input.
 .venv/bin/python transcribe.py meeting.m4a -o notes.md --no-docx
 ```
 
-Exit status is `3` when the setup has not been done, and `4` when the `.md` was
-written but no `.docx` could be, because pandoc is missing.
+To label the speakers:
+
+```bash
+.venv/bin/python transcribe.py --install-speakers           # once, after --install
+.venv/bin/python transcribe.py meeting.m4a --speakers
+.venv/bin/python transcribe.py meeting.m4a --num-speakers 4 # implies --speakers
+```
+
+Exit status is `3` when the setup has not been done (for `--speakers`, either
+setup), and `4` when the `.md` was written but no `.docx` could be, because
+pandoc is missing.
 
 To develop on it, install both requirement files:
 `.venv/bin/pip install -r requirements.txt -r requirements-asr.txt`. Mypy

@@ -45,6 +45,7 @@ from . import asr, pandoc
 from .convert import DOCX_TYPE, MARKDOWN_TYPE, docx_to_md, has_media, md_to_docx
 from .lexicon import default_lexicon
 from .repair import Change, load_overrides, repair_text, report_csv
+from .speakers import MAX_SPEAKERS
 from .spellcheck import Misspelling, find_misspellings, spell_report_csv
 
 PAGE = Path(__file__).with_name("webgui.html")
@@ -167,8 +168,38 @@ def convert_upload(raw: bytes, name: str) -> tuple[bytes, str, str]:
     )
 
 
-def transcribe_upload(raw: bytes, name: str) -> dict[str, Any]:
-    """Transcribe one uploaded recording and build the JSON payload for the page."""
+def speaker_count(params: Mapping[str, list[str]]) -> int | None:
+    """The ``num_speakers`` box: blank means "work it out", else 1 to 20."""
+    values: list[str] = params.get("num_speakers", [])
+    value: str = values[0].strip() if values else ""
+    if not value:
+        return None
+    try:
+        count = int(value)
+    except ValueError:
+        count = 0
+    if not 1 <= count <= MAX_SPEAKERS:
+        raise ValueError(
+            f"จำนวนผู้พูดต้องเป็นตัวเลข 1 ถึง {MAX_SPEAKERS} หรือเว้นว่างไว้ "
+            f"(number of speakers must be 1-{MAX_SPEAKERS}, or blank)"
+        )
+    return count
+
+
+def transcribe_upload(
+    raw: bytes, name: str, params: Mapping[str, list[str]] | None = None
+) -> dict[str, Any]:
+    """Transcribe one uploaded recording and build the JSON payload for the page.
+
+    ``speakers=1`` in the query asks for speaker labels, and ``num_speakers``
+    for a fixed count.  As with the repair tab, each key is the ``id`` of the
+    control on the page that sets it.
+    """
+    query: Mapping[str, list[str]] = params if params is not None else {}
+    speakers = _flag(query, "speakers", False)
+    # Validated before the recording is decoded: a typo in the box should not
+    # cost a minute of transcription first.
+    num_speakers = speaker_count(query) if speakers else None
     if not raw:
         raise ValueError("ไฟล์ว่างเปล่า (the upload is empty)")
     if not asr.ready():
@@ -180,7 +211,9 @@ def transcribe_upload(raw: bytes, name: str) -> dict[str, Any]:
     # able to start without, and the repair tab must never pay for.
     from . import speech
 
-    minutes = speech.transcribe_recording(raw, name)
+    minutes = speech.transcribe_recording(
+        raw, name, speakers=speakers, num_speakers=num_speakers
+    )
     stem = name.rpartition(".")[0] or name
 
     # ``None``, not an error, when pandoc is missing: the .md is the transcript
@@ -196,6 +229,7 @@ def transcribe_upload(raw: bytes, name: str) -> dict[str, Any]:
         "duration": round(minutes.duration, 1),
         "segments": minutes.segments,
         "elapsed": round(minutes.elapsed, 1),
+        "speakers": speakers,
     }
 
 
@@ -213,6 +247,13 @@ def asr_capabilities() -> dict[str, Any]:
         "model_name": asr.MODEL_NAME,
         "model_url": asr.MODEL_URL,
         "license_url": asr.LICENSE_URL,
+        # The optional extra, reported separately: it never blocks the tab.
+        "diarize": {
+            "ready": asr.diarize_ready(),
+            "missing_packages": asr.diarize_missing_packages(),
+            "model": asr.diarize_installed(),
+            "download_mb": asr.DIARIZE_DOWNLOAD_MB,
+        },
     }
 
 
@@ -282,6 +323,9 @@ class Handler(BaseHTTPRequestHandler):
         if url.path == "/asr/install":
             self._install_asr()
             return
+        if url.path == "/diarize/install":
+            self._install_diarization()
+            return
         if url.path not in ("/repair", "/convert", "/transcribe"):
             self._send(HTTPStatus.NOT_FOUND, b"not found", "text/plain")
             return
@@ -299,7 +343,7 @@ class Handler(BaseHTTPRequestHandler):
                 self._send_json(HTTPStatus.OK, repair_upload(raw, params))
             elif url.path == "/transcribe":
                 self._send_json(
-                    HTTPStatus.OK, transcribe_upload(raw, _upload_name(params))
+                    HTTPStatus.OK, transcribe_upload(raw, _upload_name(params), params)
                 )
             else:
                 self._send_converted(raw, params)
@@ -346,6 +390,15 @@ class Handler(BaseHTTPRequestHandler):
         """
         try:
             asr.install()
+        except ValueError as exc:
+            self._error(HTTPStatus.BAD_GATEWAY, str(exc))
+            return
+        self._send_json(HTTPStatus.OK, asr_capabilities())
+
+    def _install_diarization(self) -> None:
+        """Install the speaker-diarization extra (about 45 MB of models)."""
+        try:
+            asr.install_diarization()
         except ValueError as exc:
             self._error(HTTPStatus.BAD_GATEWAY, str(exc))
             return

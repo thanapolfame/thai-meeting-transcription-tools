@@ -34,7 +34,7 @@ from collections.abc import Sequence
 from datetime import datetime
 from functools import lru_cache
 from pathlib import Path
-from typing import Any, NamedTuple
+from typing import IO, Any, NamedTuple
 
 import numpy as np
 import numpy.typing as npt
@@ -79,12 +79,31 @@ def is_speech(text: str) -> bool:
     return sum(ch.isalpha() for ch in text) >= MIN_LETTERS
 
 
+def _open_utf8(file: str, mode: str = "r") -> IO[Any]:
+    """``open`` with UTF-8 as the default for text, for ``poopeyasr.infer``.
+
+    ``Model.load`` reads ``config.json``, which holds the model's Thai
+    character table, with a bare ``open(path)``: the locale's encoding.  On
+    Windows that is cp1252 or cp874, where the read fails on the third byte of
+    "ก" ("'charmap' codec can't decode byte 0x81").  Under a Latin-1 locale it
+    succeeds and quietly garbles every Thai character instead.
+    """
+    if "b" in mode:
+        return open(file, mode)
+    return open(file, mode, encoding="utf-8")
+
+
 class Recognizer:
     """Paxa PoopeyASR-50M on PyTorch, on the CPU, with the int8 weights."""
 
     def __init__(self, folder: Path, threads: int) -> None:
         torch = importlib.import_module("torch")
         poopeyasr = importlib.import_module("poopeyasr")
+        # A module global shadows the builtin, so this reaches only the
+        # package's own ``open`` calls, and its one call is that config read.
+        # Re-check ``poopeyasr/infer.py`` when bumping the pinned version.
+        infer: Any = importlib.import_module("poopeyasr.infer")
+        infer.open = _open_utf8
         torch.set_num_threads(threads)
         # A folder, not the repository's name: given one, ``load`` reads it
         # and never reaches for Hugging Face (and its gate).  CPU explicitly,

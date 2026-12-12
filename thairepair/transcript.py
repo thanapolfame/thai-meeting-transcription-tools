@@ -13,6 +13,7 @@ is what lets a reader jump to the place in the recording to check a passage.
 """
 
 import re
+import unicodedata
 from collections.abc import Sequence
 from datetime import datetime
 from typing import NamedTuple
@@ -42,6 +43,69 @@ def clock(seconds: float) -> str:
     return f"{whole // 3600:02d}:{whole % 3600 // 60:02d}:{whole % 60:02d}"
 
 
+#: Word boost: how many names and terms one recording may carry, and how long
+#: each may be.  Generous for a meeting's glossary; the limits exist because the
+#: page sends the list in the query string, where Thai costs 9 bytes a letter.
+MAX_BOOST_TERMS = 100
+MAX_BOOST_LENGTH = 40
+
+
+def boost_terms(raw: str) -> list[str]:
+    """A user's list of names and terms → the terms, in order, each once.
+
+    One term per line or separated by commas, which is how people paste a
+    glossary or an attendee list.  Blank entries are dropped; a duplicate that
+    differs only in case keeps its first spelling.
+    """
+    terms: list[str] = []
+    seen: set[str] = set()
+    for entry in re.split(r"[\n,]", raw):
+        term = " ".join(entry.split())
+        if term and term.casefold() not in seen:
+            seen.add(term.casefold())
+            terms.append(term)
+    if len(terms) > MAX_BOOST_TERMS:
+        raise ValueError(
+            f"คำเฉพาะมากเกินไป (at most {MAX_BOOST_TERMS} boost terms, got {len(terms)})"
+        )
+    long = [term for term in terms if len(term) > MAX_BOOST_LENGTH]
+    if long:
+        raise ValueError(
+            f"คำเฉพาะยาวเกินไป (boost terms are at most {MAX_BOOST_LENGTH} characters): {long[0]}"
+        )
+    return terms
+
+
+def spoken_form(term: str) -> str:
+    """How the model would write ``term``: lower case, punctuation as a space.
+
+    The model writes English in lower case and no punctuation, so "Wi-Fi" can
+    only ever come out as "wi fi".  The same rule as the recogniser's own boost
+    (``poopeyasr.boost.Boost``), which matches terms in this form.
+    """
+    spaced = "".join(
+        " " if unicodedata.category(ch)[0] in "PSZ" and ch != "'" else ch
+        for ch in term.lower()
+    )
+    return " ".join(spaced.split())
+
+
+def restore_spelling(text: str, terms: Sequence[str]) -> str:
+    """Write each boost term back the way the user spelled it.
+
+    The model can only write "tiktok"; the user asked for "TikTok".  Only whole
+    Latin words are touched ("tiktoker" is left alone), and a Thai term is its
+    own spoken form, so Thai text is never changed.
+    """
+    for term in terms:
+        heard = spoken_form(term)
+        if not heard or heard == term:
+            continue
+        pattern = rf"(?<![a-z']){re.escape(heard)}(?![a-z'])"
+        text = re.sub(pattern, lambda _: term, text)
+    return text
+
+
 def render_markdown(
     segments: Sequence[Segment],
     *,
@@ -49,6 +113,7 @@ def render_markdown(
     duration: float,
     model: str,
     when: datetime,
+    boost: Sequence[str] = (),
 ) -> str:
     """The whole transcript: a title, a details table, a caveat, the text."""
     stem = source.rpartition(".")[0] or source
@@ -61,6 +126,10 @@ def render_markdown(
         f"| ความยาว | {clock(duration)} |",
         f"| ถอดความเมื่อ | {when:%Y-%m-%d %H:%M} |",
         f"| โมเดล | {escape(model)} |",
+    ]
+    if boost:
+        lines.append(f"| คำเฉพาะที่เน้น | {escape(', '.join(boost))} |")
+    lines += [
         "",
         "> ถอดความอัตโนมัติด้วยคอมพิวเตอร์ในเครื่อง ไม่มีเครื่องหมายวรรคตอน "
         "และไม่แยกผู้พูด ควรตรวจทานก่อนนำไปใช้ · "

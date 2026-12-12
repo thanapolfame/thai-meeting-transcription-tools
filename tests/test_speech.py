@@ -1,4 +1,4 @@
-"""The speech engine: features, cutting at pauses, decoding, recognition.
+"""The speech engine: what counts as speech, decoding, recognition, paragraphs.
 
 Skipped as a whole where the packages from ``requirements-asr.txt`` are absent,
 so the suite still passes on a machine that only repairs transcripts.  Within
@@ -14,7 +14,6 @@ from pathlib import Path
 import pytest
 
 pytest.importorskip("numpy")
-pytest.importorskip("onnxruntime")
 
 import numpy as np  # noqa: E402
 import numpy.typing as npt  # noqa: E402
@@ -36,59 +35,18 @@ def _silence(seconds: float) -> npt.NDArray[np.float32]:
     return np.zeros(int(seconds * RATE), dtype=np.float32)
 
 
-# --- cutting at pauses ------------------------------------------------------
+# --- what counts as speech -------------------------------------------------
 
 
-def test_cuts_fall_in_the_pauses_and_bound_every_piece() -> None:
-    """Eight-second bursts with a one-second pause between: speech-like enough."""
-    pieces: list[npt.NDArray[np.float32]] = []
-    for _ in range(12):
-        pieces += [_tone(8.0), _silence(1.0)]
-    audio = np.concatenate(pieces)
-
-    cuts = speech.split_at_pauses(audio)
-    bounds = [0, *cuts, len(audio)]
-
-    assert cuts, "a 108 s recording must be cut"
-    assert all(b - a <= speech.MAX_PIECE_S * RATE for a, b in zip(bounds, bounds[1:]))
-    for cut in cuts:
-        # Each cut must land on silence, not inside a burst.
-        assert float(np.abs(audio[cut - 800 : cut + 800]).max()) == 0.0, cut / RATE
+@pytest.mark.parametrize("noise", ["", "ะ", "อ่", " อ ", "่่่"])
+def test_the_models_marks_on_silence_are_not_a_paragraph(noise: str) -> None:
+    """What Paxa writes for digital silence and for a faint hiss."""
+    assert not speech.is_speech(noise)
 
 
-def test_a_recording_with_no_pauses_is_still_cut() -> None:
-    audio = _tone(95.0)
-    cuts = speech.split_at_pauses(audio)
-    bounds = [0, *cuts, len(audio)]
-    assert all(b - a <= speech.MAX_PIECE_S * RATE for a, b in zip(bounds, bounds[1:]))
-
-
-def test_a_short_recording_is_not_cut() -> None:
-    assert speech.split_at_pauses(_tone(20.0)) == []
-
-
-# --- features ---------------------------------------------------------------
-
-
-def test_features_have_one_frame_per_hop_and_are_normalised(tmp_path: Path) -> None:
-    """With a stand-in filterbank, so this runs without the model."""
-    rng = np.random.default_rng(0)
-    np.savez(
-        tmp_path / "frontend.npz",
-        fb=rng.random((80, 257)).astype(np.float32),
-        window=np.hanning(400).astype(np.float32),
-    )
-    settings = speech.Settings(
-        n_fft=512, hop=160, win=400, preemph=0.97, log_guard=5.96e-08, mag_power=2.0,
-        blank_id=2048, durations=(0, 1, 2, 3, 4), max_symbols=10,
-        pred_hidden=640, pred_layers=1,
-    )
-    features = speech.Frontend(tmp_path, settings)(_tone(2.0))
-
-    assert features.shape == (1, 80, 2 * RATE // 160 + 1)
-    assert features.dtype == np.float32
-    # Zero up to float32 rounding, which a pure tone's wide bands push to ~1e-4.
-    assert np.allclose(features[0].mean(axis=1), 0.0, atol=1e-3)
+@pytest.mark.parametrize("words", ["ค่ะ", "ครับ", "ok", "ที่ประชุมมีมติ"])
+def test_a_short_reply_is_still_speech(words: str) -> None:
+    assert speech.is_speech(words)
 
 
 # --- decoding ---------------------------------------------------------------
@@ -149,6 +107,12 @@ def test_silence_produces_no_paragraphs() -> None:
 
 
 @needs_model
+def test_a_faint_hiss_produces_no_paragraphs() -> None:
+    hiss = np.random.default_rng(0).standard_normal(5 * RATE) * 1e-3
+    assert speech.transcribe(np.asarray(hiss, dtype=np.float32)) == []
+
+
+@needs_model
 @pytest.mark.skipif(shutil.which("say") is None, reason="needs macOS speech synthesis")
 def test_spoken_thai_is_transcribed(tmp_path: Path) -> None:
     """End to end on real speech: macOS's Thai voice, through the whole pipeline."""
@@ -167,3 +131,82 @@ def test_spoken_thai_is_transcribed(tmp_path: Path) -> None:
     assert minutes.segments == 1
     assert "ที่ประชุม" in minutes.markdown
     assert "งบประมาณ" in minutes.markdown
+
+
+@needs_model
+@pytest.mark.skipif(shutil.which("say") is None, reason="needs macOS speech synthesis")
+def test_boost_terms_come_back_as_typed_and_unwritable_ones_are_reported(
+    tmp_path: Path,
+) -> None:
+    voices = subprocess.run(["say", "-v", "?"], capture_output=True, text=True).stdout
+    if "th_TH" not in voices:
+        pytest.skip("no Thai voice installed")
+    voice = next(line.split()[0] for line in voices.splitlines() if "th_TH" in line)
+    recording = tmp_path / "meeting.aiff"
+    subprocess.run(
+        ["say", "-v", voice, "-o", str(recording), "เราจะลงโฆษณาบน TikTok เดือนหน้า"],
+        check=True,
+    )
+
+    minutes = speech.transcribe_recording(
+        recording.read_bytes(), "meeting.aiff", boost=["TikTok", "GPT-4"]
+    )
+
+    assert minutes.boosted == ["TikTok"]
+    assert minutes.ignored == ["GPT-4"]
+    assert "TikTok" in minutes.markdown.split("## บทถอดความ")[1]
+
+
+# --- paragraphs -------------------------------------------------------------
+
+
+def _say(tmp_path: Path, text: str) -> npt.NDArray[np.float32]:
+    """``text`` in macOS's Thai voice, decoded the way an upload is.
+
+    ``[[slnc 3000]]`` in the text is three seconds of silence.
+    """
+    if shutil.which("say") is None:
+        pytest.skip("needs macOS speech synthesis")
+    voices = subprocess.run(["say", "-v", "?"], capture_output=True, text=True).stdout
+    if "th_TH" not in voices:
+        pytest.skip("no Thai voice installed")
+    voice = next(line.split()[0] for line in voices.splitlines() if "th_TH" in line)
+    recording = tmp_path / "said.aiff"
+    subprocess.run(["say", "-v", voice, "-o", str(recording), text], check=True)
+    return speech.decode_audio(recording.read_bytes())
+
+
+@needs_model
+def test_a_long_pause_starts_a_paragraph_stamped_at_its_first_word(tmp_path: Path) -> None:
+    audio = _say(
+        tmp_path,
+        "วาระแรกเรื่องงบประมาณ [[slnc 3000]] วาระที่สองเรื่องการรับพนักงานใหม่",
+    )
+
+    segments = speech.transcribe(audio)
+
+    assert len(segments) == 2
+    assert "งบประมาณ" in segments[0].text
+    assert "พนักงาน" in segments[1].text
+    # Stamped where the second item's speech starts, at the far end of the
+    # 3 s silence, not where the silence starts.
+    gap_end = segments[0].end + 3.0
+    assert segments[0].end < segments[1].start <= gap_end + 0.5
+
+
+@needs_model
+def test_a_breath_between_clauses_does_not_split_a_paragraph(tmp_path: Path) -> None:
+    audio = _say(tmp_path, "ฝ่ายการตลาดขอเพิ่มงบ [[slnc 300]] เพื่อทำแคมเปญออนไลน์")
+    assert len(speech.transcribe(audio)) == 1
+
+
+@needs_model
+def test_a_paragraph_without_pauses_is_still_bounded(tmp_path: Path) -> None:
+    sentence = "ที่ประชุมได้พิจารณารายละเอียดของงบประมาณประจำปีอย่างรอบคอบ "
+    audio = _say(tmp_path, sentence * 14)
+    assert len(audio) > 45 * RATE, "the test needs more than one paragraph's worth"
+
+    segments = speech.transcribe(audio)
+
+    assert len(segments) >= 2
+    assert all(seg.end - seg.start <= speech.MAX_PARAGRAPH_S + 1.0 for seg in segments)

@@ -4,11 +4,12 @@
     ./transcribe.py meeting.m4a             -> meeting.md, meeting.docx
     ./transcribe.py meeting.m4a -o notes.md -> notes.md, notes.docx
     ./transcribe.py meeting.m4a --no-docx   -> meeting.md only
+    ./transcribe.py meeting.m4a --boost "Paxa Labs" สมชาย  -> favour these names
     ./transcribe.py --install
 
 The same transcription is the third tab of the GUI.  It needs a one-time setup:
 ``--install`` puts the packages from ``requirements-asr.txt`` into this Python
-and downloads OpenThai2.1 ASR Edge (about 140 MB) into ``~/.thairepair/asr``.
+and downloads Paxa PoopeyASR-50M (about 60 MB) into ``~/.thairepair/asr``.
 After that nothing touches the network.  The ``.docx`` is the Markdown sent
 through pandoc (``convert.py --install-pandoc``); without pandoc only the
 ``.md`` is written, and the exit status says so.
@@ -19,6 +20,7 @@ from pathlib import Path
 
 from thairepair import asr, pandoc
 from thairepair.convert import md_to_docx
+from thairepair.transcript import boost_terms
 
 
 def _install() -> int:
@@ -42,6 +44,15 @@ def main(argv: list[str] | None = None) -> int:
         "--no-docx", action="store_true", help="write the .md only, even if pandoc is installed"
     )
     parser.add_argument(
+        "--boost",
+        nargs="+",
+        action="extend",
+        default=[],
+        metavar="TERM",
+        help="names and terms to favour (people, products, projects); "
+        "each argument may also hold several, separated by commas",
+    )
+    parser.add_argument(
         "--install",
         action="store_true",
         help="install the packages and download the model, then exit",
@@ -53,6 +64,7 @@ def main(argv: list[str] | None = None) -> int:
     output_path: Path | None = args.output
     no_docx: bool = args.no_docx
     install: bool = args.install
+    boost_args: list[str] = args.boost
 
     if install:
         return _install()
@@ -69,10 +81,18 @@ def main(argv: list[str] | None = None) -> int:
 
     markdown_path = output_path or input_path.with_suffix(".md")
     try:
-        minutes = speech.transcribe_recording(input_path.read_bytes(), input_path.name)
+        boost = boost_terms("\n".join(boost_args))
+        minutes = speech.transcribe_recording(
+            input_path.read_bytes(), input_path.name, boost=boost
+        )
     except (ValueError, OSError) as exc:
         print(f"transcribe.py: {exc}")
         return 1
+    if minutes.ignored:
+        print(
+            "transcribe.py: ไม่ได้ใช้คำเฉพาะเหล่านี้ เพราะโมเดลเขียนตัวเลขหรืออักขระบางตัวไม่ได้ "
+            f"(boost terms left out, the model cannot write them): {', '.join(minutes.ignored)}"
+        )
     markdown_path.write_text(minutes.markdown, encoding="utf-8")
     print(
         f"transcribe.py: {input_path} -> {markdown_path} "

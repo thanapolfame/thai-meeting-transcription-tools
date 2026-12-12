@@ -1,10 +1,18 @@
 # The meeting-transcription tab.  Kept apart from requirements.txt because it is
-# ~100 MB of wheels that the repair and the converter never touch: the tab's
-# install button (or `transcribe.py --install`) puts these into the running
-# interpreter, and only when someone asks for it.
+# a few hundred MB of wheels (PyTorch, mostly) that the repair and the converter
+# never touch: the tab's install button (or `transcribe.py --install`) puts these
+# into the running interpreter, and only when someone asks for it.
+#
+# PyTorch's CPU-only builds.  On Linux the default index's torch drags in
+# several GB of CUDA libraries that a CPU-only tab never loads; its "+cpu"
+# builds sort above the plain version, so pip takes them.  macOS and Windows
+# wheels are CPU-only on either index.
+--extra-index-url https://download.pytorch.org/whl/cpu
 numpy>=2.0
-onnxruntime>=1.19
-sentencepiece>=0.2
+torch>=2.0
+# Paxa PoopeyASR, the recogniser.  Pinned exactly: it is code that runs on every
+# recording, and an upstream release must not change the transcripts unseen.
+paxa-poopeyasr==0.3.0
 # A per-platform ffmpeg executable, used when none is on PATH.  It is what turns
 # .m4a/.mp3/.wav at any sample rate into the 16 kHz mono the model reads.
 imageio-ffmpeg>=0.5

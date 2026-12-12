@@ -160,6 +160,11 @@ def _token_spans(text: str) -> list[tuple[int, int]]:
     return spans
 
 
+def token_boundaries(text: str) -> frozenset[int]:
+    """Offsets in ``text`` where the tokenizer starts or ends a word."""
+    return frozenset(pos for span in _token_spans(text) for pos in span)
+
+
 def oov_count(text: str, lexicon: Lexicon) -> int:
     """How many Thai tokens in ``text`` are not real words.
 

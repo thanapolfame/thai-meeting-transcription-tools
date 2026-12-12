@@ -77,6 +77,11 @@ def build_parser() -> argparse.ArgumentParser:
         help="leave a repeated word spelled out instead of folding it to ๆ (เร็วเร็ว)",
     )
     parser.add_argument(
+        "--no-number-words",
+        action="store_true",
+        help="leave numbers spelled out in words (สามร้อยหกสิบ) instead of writing them as digits",
+    )
+    parser.add_argument(
         "--no-space-numbers",
         action="store_true",
         help="leave genuine numbers flush against Thai text (ได้18ท่าน)",
@@ -101,6 +106,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     no_collapse_spaces: bool = args.no_collapse_spaces
     no_yamok: bool = args.no_yamok
     no_replace: bool = args.no_replace
+    no_number_words: bool = args.no_number_words
 
     text = sys.stdin.read() if str(input_path) == "-" else input_path.read_text("utf-8")
     overrides: dict[str, str] = (
@@ -117,6 +123,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         do_collapse_spaces=not no_collapse_spaces,
         do_yamok=not no_yamok,
         do_replace=not no_replace,
+        do_number_words=not no_number_words,
     )
 
     if output_path:

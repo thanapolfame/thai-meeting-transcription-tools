@@ -346,6 +346,8 @@
             class="en">apply the curated word replacements (ท่านพิการ → ท่านอธิการ)</span></span></label>
       <label class="opt"><input type="checkbox" id="yamok" checked><span>ย่อคำซ้ำด้วยไม้ยมก<span
             class="en">fold a repeated word to ๆ (เร็วเร็ว → เร็ว ๆ)</span></span></label>
+      <label class="opt"><input type="checkbox" id="number_words" checked><span>เขียนตัวเลขที่สะกดเป็นคำให้เป็นตัวเลข<span
+            class="en">write spelled-out numbers as digits (สามร้อยหกสิบ → 360)</span></span></label>
       <label class="opt"><input type="checkbox" id="space_numbers" checked><span>เว้นวรรครอบตัวเลขจริง<span
             class="en">space genuine numbers off Thai text (ได้18ท่าน → ได้ 18 ท่าน)</span></span></label>
       <label class="opt"><input type="checkbox" id="aggressive"><span>ซ่อมตัวเลขที่ติดอักษรไทยเพียงด้านเดียวด้วย<span
@@ -496,7 +498,7 @@
       spacing: "เว้นวรรคตัวเลข",
       unresolved: "ต้องตรวจสอบ",
     };
-    const OPTIONS = ["normalize", "join_words", "collapse_spaces", "replace", "yamok", "space_numbers", "aggressive", "spell_check"];
+    const OPTIONS = ["normalize", "join_words", "collapse_spaces", "replace", "yamok", "number_words", "space_numbers", "aggressive", "spell_check"];
 
     const drop = document.getElementById("drop");
     const picker = document.getElementById("file");

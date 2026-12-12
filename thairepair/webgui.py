@@ -104,6 +104,7 @@ def repair_upload(raw: bytes, params: Mapping[str, list[str]]) -> dict[str, Any]
         do_collapse_spaces=_flag(params, "collapse_spaces", True),
         do_replace=_flag(params, "replace", True),
         do_yamok=_flag(params, "yamok", True),
+        do_number_words=_flag(params, "number_words", True),
         do_space_numbers=_flag(params, "space_numbers", True),
     )
 

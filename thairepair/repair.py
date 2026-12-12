@@ -18,18 +18,35 @@ from .lexicon import (
     is_thai_letter,
     oov_count,
     spaced_word_tokens,
+    token_boundaries,
     token_span,
     word_tokens,
 )
-from .numbers import COEFFICIENTS, MAGNITUDES, joined_value, readings
+from .numbers import (
+    DIGIT_WORDS,
+    DIGITS,
+    DROPPED_R_HUNDRED,
+    MAGNITUDE,
+    MAGNITUDES,
+    WORD,
+    NumeralPart,
+    read_numeral,
+    readings,
+)
 
-#: A magnitude word with digits stuck to it — the ITN step converted the tail of
-#: a numeral but not its head, leaving "พัน 200" where "1,200" belongs.
-_MAGNITUDE_RE = re.compile(f"({'|'.join(MAGNITUDES)})[ \t]*([0-9][0-9,]*)")
+#: One piece of a numeral: a digit run, a magnitude word, a digit word, or ร้อย
+#: missing its ร.  Spaces between pieces are allowed only next to a digit run
+#: (the ITN step padded what it wrote: "พัน 200"); between two words a space is
+#: the speaker's phrasing, and the pieces are two numbers.
+_NUMERAL_PART_RE = re.compile(
+    "(?P<digits>[0-9]+(?:,[0-9]+)*)"
+    f"|(?P<magnitude>{'|'.join(MAGNITUDES)})"
+    f"|(?P<word>{'|'.join(DIGIT_WORDS)})"
+    f"|(?P<dropped_r>{DROPPED_R_HUNDRED})"
+)
 
-#: Another magnitude right after the digits means they are that one's
-#: coefficient, not a remainder: "ล้าน93 ล้าน" is two quantities, not 1,000,093.
-_MAGNITUDE_AHEAD_RE = re.compile(f"[ \t]*(?:{'|'.join(MAGNITUDES)})")
+#: Read as numerals, these are names: the province of ร้อยเอ็ด, not 101.
+_NOT_NUMERALS = frozenset({"ร้อยเอ็ด"})
 
 #: A digit run with Thai letters on both sides, optionally spaced off from
 #: them.  The ITN step sometimes padded its replacement, so the same corruption
@@ -649,38 +666,124 @@ def mark_reduplication(
     return "".join(out), changes
 
 
-def join_magnitude_words(text: str) -> tuple[str, list[Change]]:
-    """Fold a leftover Thai magnitude word into the digits it belongs to.
+def _numeral_runs(text: str) -> list[list[NumeralPart]]:
+    """Maximal stretches of numeral pieces, each one a candidate for folding."""
+    runs: list[list[NumeralPart]] = []
+    run: list[NumeralPart] = []
+    for match in _NUMERAL_PART_RE.finditer(text):
+        piece: str = match.group()
+        kind: str | None = match.lastgroup
+        if run:
+            gap = text[run[-1].end : match.start()]
+            joined = gap == "" or (
+                gap.strip(" \t") == "" and DIGITS in (run[-1].kind, kind)
+            )
+            if not joined:
+                runs.append(run)
+                run = []
+        if kind == "dropped_r":
+            if not run or run[-1].kind != WORD or run[-1].end != match.start():
+                if run:
+                    runs.append(run)
+                    run = []
+                continue
+            part = NumeralPart(match.start(), match.end(), piece, MAGNITUDE, 100)
+        elif kind == DIGITS:
+            part = NumeralPart(
+                match.start(), match.end(), piece, DIGITS, int(piece.replace(",", ""))
+            )
+        elif kind == MAGNITUDE:
+            part = NumeralPart(
+                match.start(), match.end(), piece, MAGNITUDE, MAGNITUDES[piece]
+            )
+        else:
+            part = NumeralPart(match.start(), match.end(), piece, WORD, DIGIT_WORDS[piece])
+        run.append(part)
+    if run:
+        runs.append(run)
+    return runs
 
-    ``มากกว่าพัน 200 ทุน`` -> ``มากกว่า 1,200 ทุน``.  Only the canonical form is
-    folded; readings that Thai itself leaves ambiguous (``หมื่น 5``, ``ล้าน 6``)
-    are left untouched and put on the review queue instead of being guessed at,
-    because getting a figure wrong in a budget transcript is worse than leaving
-    it as the speaker said it.
+
+def fold_numerals(text: str, spelled_out: bool) -> tuple[str, list[Change]]:
+    """Write a Thai numeral as digits: ``สามร้อย60`` -> ``360``.
+
+    Two kinds of numeral come through here, in two separate calls:
+
+    - ``spelled_out=False``: numerals the ITN step converted only part of —
+      ``พัน 200``, ``สามร้อย60``, ``3ร้อย60``.  The digits are its leftovers,
+      so finishing the job is a repair.
+    - ``spelled_out=True``: numerals written all in words — ``สามร้อยหกสิบ``,
+      as the speech model writes every number.
+
+    Only a numeral of at least two pieces that starts and ends on a word
+    boundary is folded, so ``สิบเอก``, ``ร้อยละ``, ``พันธุ์`` and a lone ``สาม``
+    stay words.  A numeral ending in a magnitude with a digit coefficient
+    (``81 ล้าน``) is the ordinary way of writing it and is left alone.
+
+    Readings that Thai itself leaves open (``หมื่น 5``, ``ร้อยห้า``), and a
+    numeral flush against another digit word (``สองสามร้อย`` is "two or three
+    hundred"), are put on the review queue instead of being guessed at: a
+    wrong figure in a budget transcript is worse than the speaker's words.
     """
     changes: list[Change] = []
+    edits: list[tuple[int, int, str]] = []
+    for run in _numeral_runs(text):
+        if len(run) < 2:
+            continue
+        win_lo, win_hi = _context_window(text, run[0].start, run[-1].end)
+        bounds = {win_lo + pos for pos in token_boundaries(text[win_lo:win_hi])}
+        i = 0
+        while i < len(run):
+            if run[i].start not in bounds:
+                i += 1
+                continue
+            j = len(run)
+            while j > i:
+                # Digits with a magnitude after them are that magnitude's
+                # coefficient: "ล้าน93 ล้าน" is two quantities, not 1,000,093.
+                owned = run[j - 1].kind == DIGITS and j < len(run) and run[j].kind == MAGNITUDE
+                if (
+                    not owned
+                    and run[j - 1].end in bounds
+                    and read_numeral(run[i:j]) is not None
+                ):
+                    break
+                j -= 1
+            if j == i:
+                i += 1
+                continue
+            first, parts = i, run[i:j]
+            numeral = read_numeral(parts)
+            i = j
+            assert numeral is not None  # the search above stopped on a reading
+            has_digits = any(part.kind == DIGITS for part in parts)
+            if has_digits == spelled_out or len(parts) < 2:
+                continue
+            if has_digits and parts[-1].kind == MAGNITUDE:
+                continue
+            start, end = parts[0].start, parts[-1].end
+            written = text[start:end]
+            if written in _NOT_NUMERALS:
+                continue
+            line, col = _line_col(text, start)
+            before = run[first - 1] if first > 0 else None
+            after = run[j] if j < len(run) else None
+            crowded = (
+                before is not None and before.kind == WORD and before.end == start
+            ) or (after is not None and after.kind == WORD and after.start == end)
+            if numeral.ambiguous or crowded:
+                changes.append(Change(line, col, written, written, "unresolved", "numword"))
+                continue
+            digits = f"{numeral.value:,}"
+            changes.append(Change(line, col, written, digits, "high", "numword"))
+            edits.append((start, end, digits))
+
     out: list[str] = []
     pos = 0
-    for match in _MAGNITUDE_RE.finditer(text):
-        # Both groups are unconditional in the pattern, so they always matched.
-        word: str = match.group(1)
-        digits_text: str = match.group(2)
-        if _MAGNITUDE_AHEAD_RE.match(text, match.end()):
-            continue
-        line, col = _line_col(text, match.start())
-        value = joined_value(MAGNITUDES[word], int(digits_text.replace(",", "")))
-        if value is None or text[: match.start()].endswith(COEFFICIENTS):
-            # Ambiguous, or the magnitude already has a coefficient of its own
-            # (สองพัน 200).  Flag it and change nothing.
-            changes.append(
-                Change(line, col, match.group(), match.group(), "unresolved", "numword")
-            )
-            continue
-        joined = f"{value:,}"
-        changes.append(Change(line, col, match.group(), joined, "high", "numword"))
-        out.append(text[pos : match.start()])
-        out.append(joined)
-        pos = match.end()
+    for start, end, digits in edits:
+        out.append(text[pos:start])
+        out.append(digits)
+        pos = end
     out.append(text[pos:])
     return "".join(out), changes
 
@@ -841,6 +944,7 @@ def repair_text(
     yamok_words: Lexicon | None = None,
     do_replace: bool = True,
     replacements: dict[str, str] | None = None,
+    do_number_words: bool = True,
 ) -> tuple[str, list[Change]]:
     """Repair ``text`` and return the result plus a log of every decision.
 
@@ -865,7 +969,7 @@ def repair_text(
 
     # Before the digit tier, so "พัน200ทุน" is already "1,200ทุน" and its digits
     # are no longer a glued-between-Thai site to puzzle over.
-    text, magnitude_changes = join_magnitude_words(text)
+    text, magnitude_changes = fold_numerals(text, spelled_out=False)
     changes.extend(magnitude_changes)
 
     text, digit_changes = _repair_digits(text, lexicon, aggressive)
@@ -890,6 +994,13 @@ def repair_text(
     if do_replace:
         text, replace_changes = apply_replacements(text, replacements)
         changes.extend(replace_changes)
+
+    # After the digit tier, or "360องศา" would be a glued digit for it to
+    # puzzle over; and after collapsing, which is what turns the ASR's
+    # "สาม ร้อย หก สิบ" into one numeral.
+    if do_number_words:
+        text, numeral_changes = fold_numerals(text, spelled_out=True)
+        changes.extend(numeral_changes)
 
     # After collapsing, which strips single spaces between Thai letters and
     # would eat the ones ๆ needs — and which is also what turns the ASR's

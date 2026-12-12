@@ -486,6 +486,11 @@ def test_a_word_only_in_the_file_is_folded(tmp_path: Path) -> None:
         ("ไปทำให้มาเป็นพัน200ทุน", "ไปทำให้มาเป็น 1,200 ทุน"),
         ("มีอาจารย์เพียงร้อย46 คน", "มีอาจารย์เพียง 146 คน"),
         ("อยู่สิบ 5 คน", "อยู่ 15 คน"),
+        # The head of the numeral kept as words, or as a digit of its own.
+        ("มีสองพัน 200 คน", "มี 2,200 คน"),
+        ("หมุนสามร้อย60องศา", "หมุน 360 องศา"),
+        ("หมุน3ร้อย60องศา", "หมุน 360 องศา"),
+        ("หมุนสาม้อย60องศา", "หมุน 360 องศา"),
     ],
 )
 def test_folds_a_magnitude_word_into_the_digits_it_belongs_to(text: str, expected: str) -> None:
@@ -501,8 +506,7 @@ def test_folds_a_magnitude_word_into_the_digits_it_belongs_to(text: str, expecte
         "มีการกันเงินไว้ล้าน 6 นะครับ",
         "ขาดแคลนพัน 2 ทุน",
         "เหลืออีกร้อย 5 บาท",
-        # Already has a coefficient of its own, so the head is not an implicit one.
-        "มีสองพัน 200 คน",
+        "เหลืออีกสามร้อย 5 บาท",
     ],
 )
 def test_ambiguous_magnitudes_are_queued_for_review_not_guessed(text: str) -> None:
@@ -518,9 +522,76 @@ def test_a_magnitude_after_the_digits_means_two_separate_quantities() -> None:
     assert [c for c in changes if c.rule == "numword"] == []
 
 
-@pytest.mark.parametrize("text", ["ร้อยละ 20 ของงบ", "งบ 81 ล้านนะครับ"])
+@pytest.mark.parametrize("text", ["ร้อยละ 20 ของงบ", "งบ 81 ล้านนะครับ", "ราว 3 พันคน"])
 def test_ordinary_magnitude_usage_is_untouched(text: str) -> None:
     assert fix(text) == text
+
+
+# --- numerals spelled out in words ------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "text,expected",
+    [
+        ("หมุนสามร้อยหกสิบองศา", "หมุน 360 องศา"),
+        # The speech model drops the ร of ร้อย after a digit word.
+        ("หมุนสาม้อยหกสิบองศา", "หมุน 360 องศา"),
+        ("ใช้เวลาสิบห้านาที", "ใช้เวลา 15 นาที"),
+        ("มียี่สิบเอ็ดคน", "มี 21 คน"),
+        ("มีสามสิบสองคน", "มี 32 คน"),
+        ("หนึ่งร้อยเอ็ดคน", "101 คน"),
+        ("งบสามสิบล้านบาท", "งบ 30,000,000 บาท"),
+        ("หนึ่งล้านห้าแสนบาท", "1,500,000 บาท"),
+        ("ร้อยละห้าสิบ", "ร้อยละ 50"),
+        ("พันเอกสามสิบคน", "พันเอก 30 คน"),
+    ],
+)
+def test_spelled_out_numerals_become_digits(text: str, expected: str) -> None:
+    assert fix(text) == expected
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        # Number words inside other words, and one-piece numbers.
+        "ไม่สามารถ",
+        "สองพันธุ์",
+        "เก้าอี้สิบตัว",
+        "สิบเอกสมชาย",
+        "แสนสาหัส",
+        "หกล้ม",
+        "สองสามวัน",
+        "ที่สาม",
+        # A province, not 101.
+        "จังหวัดร้อยเอ็ดมี",
+    ],
+)
+def test_words_that_only_contain_number_words_are_untouched(text: str) -> None:
+    fixed, changes = repair_text(text)
+    assert fixed == text
+    assert [c for c in changes if c.rule == "numword"] == []
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        # ร้อยห้า is heard as both 105 and 150; สองพันห้า as 2,005 and 2,500.
+        "ร้อยห้าบาท",
+        "สองพันห้าบาท",
+        # "Two or three hundred", not a numeral of its own.
+        "สองสามร้อยคน",
+    ],
+)
+def test_ambiguous_spelled_out_numerals_are_queued_for_review(text: str) -> None:
+    fixed, changes = repair_text(text)
+    assert fixed == text
+    assert [c.confidence for c in changes if c.rule == "numword"] == ["unresolved"]
+
+
+def test_spelled_out_numerals_can_be_left_as_words() -> None:
+    assert fix("หมุนสามร้อยหกสิบองศา", do_number_words=False) == "หมุนสามร้อยหกสิบองศา"
+    # The half-converted kind is a repair, and is folded regardless.
+    assert fix("หมุนสามร้อย60องศา", do_number_words=False) == "หมุน 360 องศา"
 
 
 # --- spacing genuine numbers off from the Thai text -------------------------

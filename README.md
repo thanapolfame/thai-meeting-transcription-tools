@@ -124,8 +124,8 @@ python3.13 -m venv .venv && .venv/bin/pip install -r requirements.txt
 ```
 
 With no `-o` the repaired text goes to stdout, so it pipes. Exit status is `1`
-when anything was left unresolved, so a batch job can gate on the review queue
-without losing the output.
+when anything is on the review queue (`unresolved` or `review` rows), so a batch
+job can gate on it without losing the output.
 
 | flag | effect |
 | --- | --- |
@@ -299,6 +299,12 @@ words (`สามารถ`, `พันธุ์`, `เก้าอี้`, `ส
 `ร้อยละ`), and the province `ร้อยเอ็ด` stay words; the ambiguous readings above
 are queued for review exactly as before. Disable with `--no-number-words`.
 
+A spelled-out numeral whose value could be a **year** — 1900–2100 (ค.ศ.) or
+2400–2700 (พ.ศ.) — is written without a group separator and queued for review
+with confidence `review`: `ปีสองพันห้าร้อยหกสิบแปด` -> `ปี 2568`, but the same
+words could be 2,568 baht, and only a reader can tell. The edit is applied; the
+page's review list shows it as `สองพันห้าร้อยหกสิบแปด → 2568`.
+
 Then, last, **spacing**: every digit still standing is by now a genuine number,
 so any that is flush against Thai text gets separated from it — `ได้18ท่าน` ->
 `ได้ 18 ท่าน`, `จาก49เหลือ42` -> `จาก 49 เหลือ 42`. Only Thai-letter neighbours
@@ -348,7 +354,8 @@ with nothing to attach to is not a valid syllable.
 ## Report
 
 `--report` writes `line,col,before,after,confidence,rule`, one row per decision,
-including the `unresolved` non-edits. Line numbers are exact; columns can drift
+including the `unresolved` non-edits and the `review` edits a human should
+confirm. Line numbers are exact; columns can drift
 a few characters on lines with multiple repairs, since earlier replacements
 change the offsets.
 

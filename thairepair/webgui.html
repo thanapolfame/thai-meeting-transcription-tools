@@ -350,7 +350,7 @@
             class="en">write spelled-out numbers as digits (สามร้อยหกสิบ → 360)</span></span></label>
       <label class="opt"><input type="checkbox" id="space_numbers" checked><span>เว้นวรรครอบตัวเลขจริง<span
             class="en">space genuine numbers off Thai text (ได้18ท่าน → ได้ 18 ท่าน)</span></span></label>
-      <label class="opt"><input type="checkbox" id="aggressive"><span>ซ่อมตัวเลขที่ติดอักษรไทยเพียงด้านเดียวด้วย<span
+      <label class="opt"><input type="checkbox" id="aggressive"><span>ซ่อมตัวเลขที่ติดอักษรไทยเพียงด้านเดียว<span
             class="en">aggressive — needs review, will fire on 45บาท</span></span></label>
       <label class="opt"><input type="checkbox" id="spell_check"><span>ออกรายงานคำที่สะกดผิด (ไม่มีในพจนานุกรม)<span
             class="en">also report words not in the Thai lexicon — an extra CSV, does not change the
@@ -375,7 +375,7 @@
 
     <section id="queue-card" class="card hidden">
       <h2>ต้องตรวจสอบด้วยตนเอง · needs review</h2>
-      <p class="note" style="margin-top:0">ตัวเลขที่ติดอยู่กลางคำแต่ระบบไม่แน่ใจ จึงปล่อยไว้ตามเดิม</p>
+      <p class="note" style="margin-top:0">ตัวเลขที่ระบบไม่แน่ใจ จึงปล่อยไว้ตามเดิม หรือแก้แล้ว (→) แต่ควรตรวจอีกครั้ง เช่น ปีที่สะกดเป็นคำ</p>
       <div class="queue">
         <table>
           <thead>
@@ -593,7 +593,8 @@
       const queue = document.getElementById("queue");
       if (data.unresolved.length) {
         queue.innerHTML = data.unresolved.map((row) =>
-          `<tr><td class="line">${row.line}</td><td>${escapeHtml(row.before)}</td></tr>`
+          `<tr><td class="line">${row.line}</td><td>${escapeHtml(row.before)}` +
+          `${row.after ? ` → ${escapeHtml(row.after)}` : ""}</td></tr>`
         ).join("");
         queueCard.classList.remove("hidden");
       }

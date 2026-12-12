@@ -140,9 +140,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         write_spell_report(spell_report_path, find_misspellings(fixed))
 
     print(f"thairepair: {_summarize(changes)}", file=sys.stderr)
-    # Unresolved digits are the review queue, not a crash: exit 1 so a pipeline
-    # can gate on them without losing the repaired output.
-    return 1 if any(not change.applied for change in changes) else 0
+    # The review queue is not a crash: exit 1 so a pipeline can gate on it
+    # without losing the repaired output.
+    return 1 if any(change.needs_review for change in changes) else 0
 
 
 def _summarize(changes: Sequence[Change]) -> str:
@@ -152,7 +152,7 @@ def _summarize(changes: Sequence[Change]) -> str:
     "218 high", since spacing is cosmetic and digit repairs are not.
     """
     counts: Counter[str] = Counter(
-        change.rule if change.applied else "unresolved" for change in changes
+        "unresolved" if change.needs_review else change.rule for change in changes
     )
     parts: list[str] = [f"{n} {name}" for name, n in counts.most_common()]
     return ", ".join(parts) or "no changes"

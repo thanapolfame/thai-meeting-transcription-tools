@@ -61,6 +61,10 @@ DROPPED_R_HUNDRED = "\u0e49อย"
 
 _MILLION = 10**6
 
+#: Values a spoken numeral could be a year in: Christian era, then Buddhist
+#: era (พ.ศ. = ค.ศ. + 543).  A year is written without a group separator.
+YEAR_RANGES: tuple[range, ...] = (range(1900, 2101), range(2400, 2701))
+
 #: Part kinds, as found in the text.
 DIGITS = "digits"
 WORD = "word"
@@ -244,3 +248,8 @@ def read_numeral(parts: Sequence[NumeralPart]) -> Numeral | None:
     return Numeral(
         count.value * _MILLION + rest.value, count.ambiguous or rest.ambiguous
     )
+
+
+def could_be_year(value: int) -> bool:
+    """Whether ``value`` reads as a year as plausibly as an amount."""
+    return any(value in years for years in YEAR_RANGES)

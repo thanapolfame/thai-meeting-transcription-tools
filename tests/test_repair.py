@@ -588,6 +588,29 @@ def test_ambiguous_spelled_out_numerals_are_queued_for_review(text: str) -> None
     assert [c.confidence for c in changes if c.rule == "numword"] == ["unresolved"]
 
 
+@pytest.mark.parametrize(
+    "text,expected",
+    [
+        ("ปีสองพันห้าร้อยหกสิบแปด", "ปี 2568"),
+        ("ค.ศ. สองพันยี่สิบห้า", "ค.ศ. 2025"),
+    ],
+)
+def test_a_spelled_out_year_is_written_without_a_comma_and_queued(
+    text: str, expected: str
+) -> None:
+    fixed, changes = repair_text(text)
+    assert fixed == expected
+    (row,) = [c for c in changes if c.rule == "numword"]
+    assert row.confidence == "review"
+    assert row.applied and row.needs_review
+
+
+def test_an_amount_outside_the_year_ranges_keeps_its_comma() -> None:
+    fixed, changes = repair_text("ราคาสามพันห้าร้อยบาท")
+    assert fixed == "ราคา 3,500 บาท"
+    assert not any(c.needs_review for c in changes)
+
+
 def test_spelled_out_numerals_can_be_left_as_words() -> None:
     assert fix("หมุนสามร้อยหกสิบองศา", do_number_words=False) == "หมุนสามร้อยหกสิบองศา"
     # The half-converted kind is a repair, and is folded regardless.

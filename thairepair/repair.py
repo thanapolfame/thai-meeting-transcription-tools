@@ -30,6 +30,7 @@ from .numbers import (
     MAGNITUDES,
     WORD,
     NumeralPart,
+    could_be_year,
     read_numeral,
     readings,
 )
@@ -91,7 +92,16 @@ OVERSPACED_MEAN_FRAGMENT = 7.0
 #: Enough fragments for that mean to carry any weight.
 OVERSPACED_MIN_FRAGMENTS = 8
 
-CONFIDENCES: tuple[str, ...] = ("override", "high", "ambiguous", "unresolved")
+#: ``review`` is an edit that was made but needs a human to confirm it (a
+#: numeral that may be a year); ``unresolved`` is a site left as it was.  Both
+#: are the review queue.
+CONFIDENCES: tuple[str, ...] = (
+    "override",
+    "high",
+    "ambiguous",
+    "review",
+    "unresolved",
+)
 
 #: ไม้ยมก, the repetition mark.  Thai typography sets it off with a space on
 #: each side, which is why the replacement is " ๆ " and not a bare character.
@@ -179,6 +189,10 @@ class Change:
     @property
     def applied(self) -> bool:
         return self.confidence != "unresolved"
+
+    @property
+    def needs_review(self) -> bool:
+        return self.confidence in ("review", "unresolved")
 
 
 #: A join candidate, ranked by ``(is_lexicon_word, tokens_collapsed, -width)``
@@ -774,8 +788,15 @@ def fold_numerals(text: str, spelled_out: bool) -> tuple[str, list[Change]]:
             if numeral.ambiguous or crowded:
                 changes.append(Change(line, col, written, written, "unresolved", "numword"))
                 continue
-            digits = f"{numeral.value:,}"
-            changes.append(Change(line, col, written, digits, "high", "numword"))
+            if spelled_out and could_be_year(numeral.value):
+                # สองพันห้าร้อยหกสิบ is as likely พ.ศ. 2560 as 2,560 baht:
+                # write it as a year, and ask a human which it was.
+                digits = str(numeral.value)
+                confidence = "review"
+            else:
+                digits = f"{numeral.value:,}"
+                confidence = "high"
+            changes.append(Change(line, col, written, digits, confidence, "numword"))
             edits.append((start, end, digits))
 
     out: list[str] = []

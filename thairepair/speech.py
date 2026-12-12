@@ -12,22 +12,27 @@ folder, which is data.  The package and PyTorch are loaded with
 and keeping PyTorch out of the type gate's import graph keeps the gate fast.
 Everything they return is pinned into an annotated local.
 
-A recording of any length is cut at its pauses into pieces of at most
-:data:`MAX_PIECE_S`, and each piece is recognised on its own.  Thirty seconds
-is both the longest clip the model was trained and tested on and a paragraph
-someone can still check against the recording.
+The paragraphs follow the speakers, not the recogniser.  The package reads a
+long recording in pieces of at most 30 s (the longest clip the model was
+trained on) and returns every syllable with its time.  From those times a new
+paragraph starts wherever the room falls quiet for :data:`PARAGRAPH_PAUSE_S`,
+and is stamped with the moment its first word is spoken.  The grouping is the
+package's own subtitle cutter (``poopeyasr.subtitles.cues``) with a paragraph's
+limits in place of a subtitle's: it breaks only between words, splits a
+stretch longer than :data:`MAX_PARAGRAPH_S` at its longest pause, and folds a
+fragment too short to read into its neighbour.
 """
 
 import importlib
 import os
 import subprocess
+import sys
 import tempfile
 import time
 import warnings
 from collections.abc import Sequence
 from datetime import datetime
 from functools import lru_cache
-from itertools import pairwise
 from pathlib import Path
 from typing import Any, NamedTuple
 
@@ -42,12 +47,15 @@ type Audio = npt.NDArray[np.float32]
 
 SAMPLE_RATE = 16000
 
-#: The longest piece recognised in one go, and so the longest paragraph.
-MAX_PIECE_S = 30.0
+#: A silence this long between two words starts a new paragraph.  Longer than
+#: the breath between clauses, short enough to catch a change of speaker or of
+#: topic.
+PARAGRAPH_PAUSE_S = 1.0
 
-#: A piece shorter than this is a click at a cut, not speech, and the STFT's
-#: reflection padding cannot even be built for one under half a window.
-MIN_PIECE_SAMPLES = SAMPLE_RATE // 10
+#: A paragraph runs no longer than this; a monologue with no such pause is
+#: split at its longest one.  Long enough for a thought, short enough to check
+#: against the recording.
+MAX_PARAGRAPH_S = 30.0
 
 #: How the transcript names the model: the credit its licence asks for, and the
 #: weights' hash, so a transcript can be traced back to exactly what produced it.
@@ -82,6 +90,7 @@ class Recognizer:
         # and never reaches for Hugging Face (and its gate).  CPU explicitly,
         # so a machine with a GPU build of PyTorch behaves like every other.
         self.model: Any = poopeyasr.load(str(folder), weights="int8", device="cpu")
+        self.subtitles: Any = importlib.import_module("poopeyasr.subtitles")
 
     def usable(self, terms: Sequence[str]) -> tuple[list[str], list[str]]:
         """Split boost terms into those the model can write and those it cannot.
@@ -104,14 +113,26 @@ class Recognizer:
             (dropped if caught else kept).append(term)
         return kept, dropped
 
-    def text(self, audio: Audio, boost: Sequence[str] = ()) -> str:
-        """The words of one piece of at most :data:`MAX_PIECE_S`.
+    def paragraphs(self, audio: Audio, boost: Sequence[str] = ()) -> list[Segment]:
+        """A whole recording → its paragraphs, each timed from its first word.
 
-        ``boost`` must already have been through :meth:`usable`.
+        ``boost`` must already have been through :meth:`usable`.  A paragraph
+        of nothing but the model's noise on silence is dropped.
         """
         result: dict[str, Any] = self.model.transcribe(audio, boost=list(boost) or None)
-        text: str = str(result["text"]).strip()
-        return text if is_speech(text) else ""
+        # No limit on characters: a paragraph is bounded by time and pauses only.
+        spans: list[Any] = self.subtitles.cues(
+            result,
+            max_chars=sys.maxsize,
+            max_s=MAX_PARAGRAPH_S,
+            pause_s=PARAGRAPH_PAUSE_S,
+        )
+        segments: list[Segment] = []
+        for begin, finish, words in spans:
+            text: str = str(words).strip()
+            if is_speech(text):
+                segments.append(Segment(float(begin), float(finish), text))
+        return segments
 
 
 @lru_cache(maxsize=1)
@@ -199,78 +220,15 @@ def decode_audio(raw: bytes) -> Audio:
     return samples
 
 
-def split_at_pauses(
-    audio: Audio, max_s: float = MAX_PIECE_S, pause_s: float = 0.25
-) -> list[int]:
-    """Sample offsets to cut at, so that no piece is longer than ``max_s``.
-
-    Each cut falls in the middle of the longest pause in the last 40% of the
-    allowed span after the previous cut, or at its quietest 0.2 s when that
-    span has no pause.  "Quiet" is judged against the recording itself (8 dB
-    over its 10th-percentile loudness, or 35 dB under its 95th), so a noisy
-    room and a quiet one both split sensibly.
-
-    The same rule as the model authors' ``split_at_pauses``.  Here the
-    per-frame loudness comes from a running sum of squares, so an hour of audio
-    costs one pass rather than 360,000 slices.
-    """
-    hop, win = SAMPLE_RATE // 100, int(0.025 * SAMPLE_RATE)
-    n = max(1 + (len(audio) - win) // hop, 1)
-    min_s = max_s * 0.6
-
-    running = np.concatenate(([0.0], np.cumsum(audio.astype(np.float64) ** 2)))
-    starts = np.arange(n) * hop
-    ends = np.minimum(starts + win, len(audio))
-    energy = (running[ends] - running[starts]) / np.maximum(ends - starts, 1)
-    loudness: npt.NDArray[np.float64] = np.asarray(
-        20 * np.log10(np.sqrt(energy + 1e-12) + 1e-9), dtype=np.float64
-    )
-    threshold = max(
-        float(np.percentile(loudness, 10)) + 8.0,
-        float(np.percentile(loudness, 95)) - 35.0,
-    )
-    quiet = loudness < threshold
-
-    cuts: list[int] = []
-    t0 = 0
-    while (n - t0) * 0.01 > max_s:
-        lo, hi = t0 + int(min_s * 100), t0 + int(max_s * 100)
-        best: int | None = None
-        best_len = 0
-        run = 0
-        for i in range(lo, hi):
-            if quiet[i]:
-                run += 1
-                if run > best_len:
-                    best_len, best = run, i - run // 2
-            else:
-                run = 0
-        if best is None or best_len < int(pause_s * 100):
-            smoothed = np.convolve(loudness[lo:hi], np.ones(20) / 20, mode="valid")
-            best = lo + int(smoothed.argmin()) + 10
-        cuts.append(best * hop)
-        t0 = best
-    return cuts
-
-
 def transcribe(audio: Audio, boost: Sequence[str] = ()) -> list[Segment]:
-    """Recognise a whole recording, one piece per pause-bounded stretch.
+    """Recognise a whole recording, one paragraph per stretch between pauses.
 
     ``boost`` must already have been through :meth:`Recognizer.usable`.
     """
-    model = recognizer()
-    limit = int(MAX_PIECE_S * SAMPLE_RATE)
-    cuts = split_at_pauses(audio) if len(audio) > limit else []
-    bounds = [0, *cuts, len(audio)]
-
-    segments: list[Segment] = []
-    for start, end in pairwise(bounds):
-        if end - start < MIN_PIECE_SAMPLES:
-            continue
-        text = restore_spelling(model.text(audio[start:end], boost).strip(), boost)
-        if text:
-            segments.append(Segment(start / SAMPLE_RATE, end / SAMPLE_RATE, text))
-    return segments
+    return [
+        segment._replace(text=restore_spelling(segment.text, boost))
+        for segment in recognizer().paragraphs(audio, boost)
+    ]
 
 
 class Minutes(NamedTuple):

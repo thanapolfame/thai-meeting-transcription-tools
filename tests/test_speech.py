@@ -1,4 +1,4 @@
-"""The speech engine: features, cutting at pauses, decoding, recognition.
+"""The speech engine: what counts as speech, decoding, recognition, paragraphs.
 
 Skipped as a whole where the packages from ``requirements-asr.txt`` are absent,
 so the suite still passes on a machine that only repairs transcripts.  Within
@@ -33,37 +33,6 @@ def _tone(seconds: float, rate: int = RATE) -> npt.NDArray[np.float32]:
 
 def _silence(seconds: float) -> npt.NDArray[np.float32]:
     return np.zeros(int(seconds * RATE), dtype=np.float32)
-
-
-# --- cutting at pauses ------------------------------------------------------
-
-
-def test_cuts_fall_in_the_pauses_and_bound_every_piece() -> None:
-    """Eight-second bursts with a one-second pause between: speech-like enough."""
-    pieces: list[npt.NDArray[np.float32]] = []
-    for _ in range(12):
-        pieces += [_tone(8.0), _silence(1.0)]
-    audio = np.concatenate(pieces)
-
-    cuts = speech.split_at_pauses(audio)
-    bounds = [0, *cuts, len(audio)]
-
-    assert cuts, "a 108 s recording must be cut"
-    assert all(b - a <= speech.MAX_PIECE_S * RATE for a, b in zip(bounds, bounds[1:]))
-    for cut in cuts:
-        # Each cut must land on silence, not inside a burst.
-        assert float(np.abs(audio[cut - 800 : cut + 800]).max()) == 0.0, cut / RATE
-
-
-def test_a_recording_with_no_pauses_is_still_cut() -> None:
-    audio = _tone(95.0)
-    cuts = speech.split_at_pauses(audio)
-    bounds = [0, *cuts, len(audio)]
-    assert all(b - a <= speech.MAX_PIECE_S * RATE for a, b in zip(bounds, bounds[1:]))
-
-
-def test_a_short_recording_is_not_cut() -> None:
-    assert speech.split_at_pauses(_tone(20.0)) == []
 
 
 # --- what counts as speech -------------------------------------------------
@@ -186,3 +155,58 @@ def test_boost_terms_come_back_as_typed_and_unwritable_ones_are_reported(
     assert minutes.boosted == ["TikTok"]
     assert minutes.ignored == ["GPT-4"]
     assert "TikTok" in minutes.markdown.split("## บทถอดความ")[1]
+
+
+# --- paragraphs -------------------------------------------------------------
+
+
+def _say(tmp_path: Path, text: str) -> npt.NDArray[np.float32]:
+    """``text`` in macOS's Thai voice, decoded the way an upload is.
+
+    ``[[slnc 3000]]`` in the text is three seconds of silence.
+    """
+    if shutil.which("say") is None:
+        pytest.skip("needs macOS speech synthesis")
+    voices = subprocess.run(["say", "-v", "?"], capture_output=True, text=True).stdout
+    if "th_TH" not in voices:
+        pytest.skip("no Thai voice installed")
+    voice = next(line.split()[0] for line in voices.splitlines() if "th_TH" in line)
+    recording = tmp_path / "said.aiff"
+    subprocess.run(["say", "-v", voice, "-o", str(recording), text], check=True)
+    return speech.decode_audio(recording.read_bytes())
+
+
+@needs_model
+def test_a_long_pause_starts_a_paragraph_stamped_at_its_first_word(tmp_path: Path) -> None:
+    audio = _say(
+        tmp_path,
+        "วาระแรกเรื่องงบประมาณ [[slnc 3000]] วาระที่สองเรื่องการรับพนักงานใหม่",
+    )
+
+    segments = speech.transcribe(audio)
+
+    assert len(segments) == 2
+    assert "งบประมาณ" in segments[0].text
+    assert "พนักงาน" in segments[1].text
+    # Stamped where the second item's speech starts, at the far end of the
+    # 3 s silence, not where the silence starts.
+    gap_end = segments[0].end + 3.0
+    assert segments[0].end < segments[1].start <= gap_end + 0.5
+
+
+@needs_model
+def test_a_breath_between_clauses_does_not_split_a_paragraph(tmp_path: Path) -> None:
+    audio = _say(tmp_path, "ฝ่ายการตลาดขอเพิ่มงบ [[slnc 300]] เพื่อทำแคมเปญออนไลน์")
+    assert len(speech.transcribe(audio)) == 1
+
+
+@needs_model
+def test_a_paragraph_without_pauses_is_still_bounded(tmp_path: Path) -> None:
+    sentence = "ที่ประชุมได้พิจารณารายละเอียดของงบประมาณประจำปีอย่างรอบคอบ "
+    audio = _say(tmp_path, sentence * 14)
+    assert len(audio) > 45 * RATE, "the test needs more than one paragraph's worth"
+
+    segments = speech.transcribe(audio)
+
+    assert len(segments) >= 2
+    assert all(seg.end - seg.start <= speech.MAX_PARAGRAPH_S + 1.0 for seg in segments)

@@ -75,9 +75,10 @@ The third tab, *ถอดเสียงการประชุม*, transcribe
 `<name>.md` and `<name>.docx`. Drop in an `.m4a`, `.mp3`, `.wav`, `.ogg`,
 `.flac` or even an `.mp4` of the meeting. It runs on this machine's CPU, with
 no GPU and no internet: an hour of audio takes about a minute on a recent
-laptop. The transcript is split into paragraphs at the speakers' pauses, each
-stamped with the time it starts (`**[00:12:34]**`), so a passage can be checked
-against the recording.
+laptop. A new paragraph starts wherever the room falls quiet for a second or
+more (a change of speaker or of topic, usually), and none runs longer than 30
+seconds. Each is stamped with the moment its first word is spoken
+(`**[00:12:34]**`), so a passage can be found in the recording.
 
 The **names and terms** box above the drop zone (*คำเฉพาะ*) lists people,
 products and projects the model should favour where it hears something close,

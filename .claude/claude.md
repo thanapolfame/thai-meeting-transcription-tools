@@ -178,6 +178,11 @@ Rules that are load-bearing:
   it. Parsing the box (`transcript.boost_terms`) and restoring the user's
   spelling (`restore_spelling`) are pure text in `transcript.py`, tested
   without the model. The page sends the box raw as `?boost=`; Python splits it.
+- **Paragraphs come from word times, not from pieces.** The package cuts the
+  recording into ≤30 s pieces for the model by itself; `Recognizer.paragraphs()`
+  regroups the returned syllables with `poopeyasr.subtitles.cues` (a new
+  paragraph after `PARAGRAPH_PAUSE_S` of silence, at most `MAX_PARAGRAPH_S`).
+  `cues` is another unexported internal: re-check it when bumping the package.
 - **The licence asks for credit.** CC BY-SA 4.0: "Paxa PoopeyASR by Paxa
   Labs" with a link to the model card. It is in the tab, the README and every
   transcript (`speech.MODEL_LABEL`); keep it there.

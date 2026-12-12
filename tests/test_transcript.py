@@ -7,6 +7,7 @@ packages.  The engine itself is tested in ``test_speech.py``.
 
 import hashlib
 import io
+import urllib.request
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -72,11 +73,11 @@ def test_requirements_file_lists_every_package_the_tab_checks() -> None:
     """``missing_packages`` and pip read two different lists; keep them one."""
     listed = asr.REQUIREMENTS.read_text(encoding="utf-8")
     for dist in asr.PACKAGES.values():
-        assert f"\n{dist}>=" in listed, dist
+        assert f"\n{dist}>=" in listed or f"\n{dist}==" in listed, dist
 
 
 def test_the_download_size_shown_matches_the_pinned_files() -> None:
-    assert 130 <= asr.DOWNLOAD_MB <= 150
+    assert 55 <= asr.DOWNLOAD_MB <= 60
 
 
 def test_an_empty_folder_is_not_an_installed_model(
@@ -102,11 +103,16 @@ class _FakeResponse(io.BytesIO):
         return self
 
 
-def _serve(monkeypatch: pytest.MonkeyPatch, body: bytes) -> None:
-    def urlopen(url: str, timeout: float) -> _FakeResponse:
+def _serve(monkeypatch: pytest.MonkeyPatch, body: bytes) -> list[urllib.request.Request]:
+    """Answer every download with ``body``; the returned list collects the requests."""
+    seen: list[urllib.request.Request] = []
+
+    def urlopen(request: urllib.request.Request, timeout: float) -> _FakeResponse:
+        seen.append(request)
         return _FakeResponse(body)
 
     monkeypatch.setattr("urllib.request.urlopen", urlopen)
+    return seen
 
 
 def test_a_download_that_hashes_wrong_leaves_nothing_behind(
@@ -144,6 +150,20 @@ def test_a_verified_download_lands_under_its_own_name(
     asr._download(item, lambda message: None)
     assert [p.name for p in tmp_path.iterdir()] == ["meta.json"]
     assert (tmp_path / "meta.json").read_bytes() == body
+
+
+def test_a_download_names_its_client(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Paxa's CDN answers urllib's default User-Agent with a 403."""
+    monkeypatch.setattr(asr, "MODEL_DIR", tmp_path)
+    body = b"{}"
+    item = asr.ModelFile("config.json", len(body), hashlib.sha256(body).hexdigest())
+    seen = _serve(monkeypatch, body)
+
+    asr._download(item, lambda message: None)
+    assert seen[0].full_url == asr.WEIGHTS_URL + "config.json"
+    assert seen[0].get_header("User-agent") == asr.USER_AGENT
 
 
 def test_install_does_not_refetch_files_already_in_place(

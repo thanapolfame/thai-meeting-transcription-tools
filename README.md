@@ -79,27 +79,32 @@ laptop. The transcript is split into paragraphs at the speakers' pauses, each
 stamped with the time it starts (`**[00:12:34]**`), so a passage can be checked
 against the recording.
 
-The recogniser is [OpenThai2.1 ASR Edge](https://huggingface.co/iapp/OpenThai2.1-ASR-Edge-20261205)
-from iApp Technology: 33 million parameters, run through ONNX Runtime. What it
-writes is plain Thai with **no punctuation and no speaker labels**, and it
-spells numbers out as words. Treat the output as a draft to review. Accuracy
+The recogniser is [Paxa PoopeyASR by Paxa Labs](https://huggingface.co/paxalabs/paxa-poopeyasr-50m):
+50.5 million parameters, Thai and English, run on the CPU through PyTorch with
+its int8 weights. What it writes is plain Thai, with English words in lowercase
+Latin letters, **no punctuation and no speaker labels**, and it spells numbers
+out as words. Treat the output as a draft to review. Accuracy
 drops sharply on a far-away microphone: put the recorder near the people
 talking.
 
 The first visit offers a one-time setup button. It installs the packages in
-`requirements-asr.txt` (about 100 MB, with an ffmpeg bundled for machines that
-have none) and downloads the model, about 140 MB, into `~/.thairepair/asr`. The
-model is pinned to one revision and every file is checked against its sha256.
+`requirements-asr.txt` (several hundred MB, mostly a CPU-only PyTorch, with an
+ffmpeg bundled for machines that have none) and downloads the model's int8
+weights, about 60 MB, into `~/.thairepair/asr`. They come from Paxa Labs' own
+download folder, which needs no sign-up (the Hugging Face repository is gated),
+and every file is checked against its sha256. PyTorch publishes no wheels for
+Intel Macs any more, so the tab cannot be set up on one; Apple-silicon Macs,
+Windows and Linux are fine.
 The `.docx` needs pandoc, so setup downloads that too (about 40 MB) if the
 machine has none. Should that download fail, transcription still works but
 produces only the `.md`, and the page says so.
 
-The model is under the **OpenThai Community License 1.1**, not an open-source
-licence. It is free for research, teaching and personal use, and commercially
-for individuals and organisations earning USD 10 million a year or less. Larger
-organisations need an enterprise licence from iApp before commercial use. Read
-[the licence](https://huggingface.co/iapp/OpenThai2.1-ASR-Edge-20261205/blob/main/LICENSE)
-before deploying it at work.
+The weights are under [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/)
+and the `paxa-poopeyasr` package under Apache 2.0. Personal and commercial use
+are both allowed; credit **"Paxa PoopeyASR by Paxa Labs"** with a link to
+[the model card](https://huggingface.co/paxalabs/paxa-poopeyasr-50m), as every
+transcript this tool writes does. Sharing the weights or a model made from them
+must keep CC BY-SA 4.0.
 
 ## Usage — the command line
 

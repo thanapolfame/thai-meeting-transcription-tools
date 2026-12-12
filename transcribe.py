@@ -8,7 +8,7 @@
 
 The same transcription is the third tab of the GUI.  It needs a one-time setup:
 ``--install`` puts the packages from ``requirements-asr.txt`` into this Python
-and downloads OpenThai2.1 ASR Edge (about 140 MB) into ``~/.thairepair/asr``.
+and downloads Paxa PoopeyASR-50M (about 60 MB) into ``~/.thairepair/asr``.
 After that nothing touches the network.  The ``.docx`` is the Markdown sent
 through pandoc (``convert.py --install-pandoc``); without pandoc only the
 ``.md`` is written, and the exit status says so.

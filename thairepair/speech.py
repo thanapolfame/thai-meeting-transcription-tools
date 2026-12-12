@@ -1,28 +1,24 @@
-"""Thai speech to text, offline and on the CPU, with OpenThai2.1 ASR Edge.
+"""Thai speech to text, offline and on the CPU, with Paxa PoopeyASR-50M.
 
 This is the engine behind the meeting tab and ``transcribe.py``.  It imports
 NumPy at the top, so nothing reaches it until :func:`thairepair.asr.ready` has
 said the packages and the model are in place.  The repair path never imports it.
 
-The recogniser is a typed port of ``onnx/edge_onnx.py`` from the model's own
-repository (OpenThai Community License 1.1), done here rather than importing the
-downloaded file for two reasons: that file is code fetched from the internet and
-the model folder is data, and the type gate would never see it.  It is the TDT
-head only, decoded greedily the way NeMo does it, so the text matches the
-authors' reference decode.  ONNX Runtime and SentencePiece ship without type
-information.  They are loaded with :func:`importlib.import_module` and
-everything they return is pinned through ``np.asarray`` into an annotated local.
+The recogniser is the authors' own ``paxa-poopeyasr`` package (Apache 2.0),
+pinned to one version in ``requirements-asr.txt`` and installed from PyPI like
+any other dependency; nothing is ever imported from the downloaded model
+folder, which is data.  The package and PyTorch are loaded with
+:func:`importlib.import_module`: the package ships without type information,
+and keeping PyTorch out of the type gate's import graph keeps the gate fast.
+Everything they return is pinned into an annotated local.
 
 A recording of any length is cut at its pauses into pieces of at most
-:data:`MAX_PIECE_S`, and each piece is recognised on its own.  The authors
-measure longer pieces as marginally more accurate (9.57% against 9.76% wrong
-characters at 300 s against 28 s).  Thirty seconds is chosen because the pieces
-become the paragraphs of the transcript, and a five-minute paragraph is not
-something anyone can review.
+:data:`MAX_PIECE_S`, and each piece is recognised on its own.  Thirty seconds
+is both the longest clip the model was trained and tested on and a paragraph
+someone can still check against the recording.
 """
 
 import importlib
-import json
 import os
 import subprocess
 import tempfile
@@ -51,196 +47,52 @@ MAX_PIECE_S = 30.0
 #: reflection padding cannot even be built for one under half a window.
 MIN_PIECE_SAMPLES = SAMPLE_RATE // 10
 
-#: How the transcript names the model, revision included, so a transcript can
-#: always be traced back to exactly what produced it.
-MODEL_LABEL = f"{asr.MODEL_NAME} ({asr.REPO}@{asr.REVISION[:7]})"
+#: How the transcript names the model: the credit its licence asks for, and the
+#: weights' hash, so a transcript can be traced back to exactly what produced it.
+MODEL_LABEL = (
+    f"{asr.ATTRIBUTION}, {asr.MODEL_URL} (int8 {asr.MODEL_FILES[0].sha256[:12]})"
+)
 
 #: Long enough to decode a day-long recording; a wedged ffmpeg still gives up.
 DECODE_TIMEOUT = 15 * 60
 
 
-class Settings(NamedTuple):
-    """The parts of the model's ``meta.json`` the engine uses."""
-
-    n_fft: int
-    hop: int
-    win: int
-    preemph: float
-    log_guard: float
-    mag_power: float
-    blank_id: int
-    durations: tuple[int, ...]
-    max_symbols: int
-    pred_hidden: int
-    pred_layers: int
+#: A paragraph needs at least this many letters to count as speech.  On a
+#: silent or hissing stretch the model writes a stray mark or two ("ะ", "อ่"),
+#: and a paragraph of that is worse than none.  Tone marks and above/below
+#: vowels do not count (they are not ``isalpha``), so "ค่ะ" still does.
+MIN_LETTERS = 2
 
 
-def load_settings(folder: Path) -> Settings:
-    """Read ``meta.json``, pinning each untyped JSON value to its type."""
-    raw: dict[str, Any] = json.loads((folder / "meta.json").read_text(encoding="utf-8"))
-    return Settings(
-        n_fft=int(raw["n_fft"]),
-        hop=int(raw["hop"]),
-        win=int(raw["win"]),
-        preemph=float(raw["preemph"]),
-        log_guard=float(raw["log_guard"]),
-        mag_power=float(raw["mag_power"]),
-        blank_id=int(raw["blank_id"]),
-        durations=tuple(int(d) for d in raw["durations"]),
-        max_symbols=int(raw["max_symbols"]),
-        pred_hidden=int(raw["pred_hidden"]),
-        pred_layers=int(raw["pred_layers"]),
-    )
-
-
-class Frontend:
-    """NeMo's log-mel features: pre-emphasis, a centred Hann-window STFT, the
-    power spectrum through the model's mel filterbank, log, then each band
-    normalised over the clip.  The filterbank and window come with the model,
-    so the features match the ones it was trained on exactly.
-    """
-
-    def __init__(self, folder: Path, settings: Settings) -> None:
-        with np.load(folder / "frontend.npz") as arrays:
-            filterbank: npt.NDArray[np.float32] = np.asarray(arrays["fb"], dtype=np.float32)
-            window: npt.NDArray[np.float32] = np.asarray(arrays["window"], dtype=np.float32)
-        self.filterbank = filterbank  # [n_mels, n_fft/2 + 1]
-        # The window is ``win`` long, centred in an ``n_fft`` frame.
-        padded = np.zeros(settings.n_fft, dtype=np.float32)
-        left = (settings.n_fft - settings.win) // 2
-        padded[left : left + settings.win] = window
-        self.window = padded
-        self.settings = settings
-
-    def __call__(self, audio: Audio) -> npt.NDArray[np.float32]:
-        """Features for one piece, shaped ``[1, n_mels, frames]``."""
-        s = self.settings
-        n_frames = len(audio) // s.hop + 1
-        x: npt.NDArray[np.float32] = audio
-        if s.preemph:
-            x = np.concatenate([x[:1], x[1:] - np.float32(s.preemph) * x[:-1]])
-        half = s.n_fft // 2
-        x = np.pad(x, (half, half), mode="reflect")
-        frames = np.lib.stride_tricks.sliding_window_view(x, s.n_fft)[:: s.hop]
-        spectrum = np.fft.rfft(frames * self.window, axis=1)
-        power: npt.NDArray[np.float32] = np.asarray(
-            spectrum.real**2 + spectrum.imag**2, dtype=np.float32
-        )
-        if s.mag_power != 2.0:
-            power = np.asarray(np.sqrt(power) ** s.mag_power, dtype=np.float32)
-        mel: npt.NDArray[np.float32] = np.asarray(
-            np.log(power @ self.filterbank.T + np.float32(s.log_guard))[:n_frames],
-            dtype=np.float32,
-        )
-        mean = mel.mean(axis=0, keepdims=True)
-        spread = np.sqrt(((mel - mean) ** 2).sum(axis=0, keepdims=True) / max(len(mel) - 1, 1))
-        normalised = (mel - mean) / (spread + 1e-5)
-        return np.asarray(normalised.T[None], dtype=np.float32)
+def is_speech(text: str) -> bool:
+    """Whether a piece's text holds words rather than the model's noise."""
+    return sum(ch.isalpha() for ch in text) >= MIN_LETTERS
 
 
 class Recognizer:
-    """The encoder and the TDT decoder as ONNX Runtime sessions, on the CPU."""
+    """Paxa PoopeyASR-50M on PyTorch, on the CPU, with the int8 weights."""
 
     def __init__(self, folder: Path, threads: int) -> None:
-        ort = importlib.import_module("onnxruntime")
-        sentencepiece = importlib.import_module("sentencepiece")
-
-        self.settings = load_settings(folder)
-        self.frontend = Frontend(folder, self.settings)
-        self.tokenizer: Any = sentencepiece.SentencePieceProcessor(
-            model_file=str(folder / "tokenizer.model")
-        )
-
-        def options(intra: int) -> Any:
-            opts = ort.SessionOptions()
-            opts.intra_op_num_threads = intra
-            opts.inter_op_num_threads = 1
-            opts.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
-            # Idle workers spinning would steal the core the decoding loop needs.
-            opts.add_session_config_entry("session.intra_op.allow_spinning", "0")
-            return opts
-
-        # CPU explicitly: a machine with a GPU build of ONNX Runtime must still
-        # behave the same as every other.
-        cpu = ["CPUExecutionProvider"]
-        self.encoder: Any = ort.InferenceSession(
-            str(folder / "encoder.onnx"), sess_options=options(threads), providers=cpu
-        )
-        # Tiny graph, called once per token: more threads only add overhead.
-        self.decoder: Any = ort.InferenceSession(
-            str(folder / "decoder_joint.onnx"), sess_options=options(1), providers=cpu
-        )
+        torch = importlib.import_module("torch")
+        poopeyasr = importlib.import_module("poopeyasr")
+        torch.set_num_threads(threads)
+        # A folder, not the repository's name: given one, ``load`` reads it
+        # and never reaches for Hugging Face (and its gate).  CPU explicitly,
+        # so a machine with a GPU build of PyTorch behaves like every other.
+        self.model: Any = poopeyasr.load(str(folder), weights="int8", device="cpu")
 
     def text(self, audio: Audio) -> str:
-        """Greedy TDT decoding of one piece, step for step as NeMo does it.
-
-        At each encoder frame the joint network gives a token and a duration.
-        A token is emitted and the frame is kept, up to ``max_symbols`` times;
-        the duration says how many frames to jump.  A blank that does not move
-        on (duration 0) is NeMo's cue to give up on the frame.
-        """
-        s = self.settings
-        features = self.frontend(audio)
-        length = np.array([features.shape[2]], dtype=np.int64)
-        outputs: list[Any] = self.encoder.run(
-            None, {"audio_signal": features, "length": length}
-        )
-        encoded: npt.NDArray[np.float32] = np.asarray(outputs[0], dtype=np.float32)
-        frames = int(np.asarray(outputs[1]).reshape(-1)[0])
-
-        n_durations = len(s.durations)
-        hidden = np.zeros((s.pred_layers, 1, s.pred_hidden), dtype=np.float32)
-        cell = np.zeros_like(hidden)
-        # Blank as the first input is the decoder's zero vector.
-        previous = np.array([[s.blank_id]], dtype=np.int32)
-        one = np.array([1], dtype=np.int32)
-
-        tokens: list[int] = []
-        t = 0
-        while t < frames:
-            frame = encoded[:, :, t : t + 1]
-            emitted = 0
-            while emitted < s.max_symbols:
-                result: list[Any] = self.decoder.run(
-                    None,
-                    {
-                        "encoder_outputs": frame,
-                        "targets": previous,
-                        "target_length": one,
-                        "input_states_1": hidden,
-                        "input_states_2": cell,
-                    },
-                )
-                logits: npt.NDArray[np.float32] = np.asarray(
-                    result[0], dtype=np.float32
-                )[0, 0, 0]
-                token = int(logits[:-n_durations].argmax())
-                skip = s.durations[int(logits[-n_durations:].argmax())]
-                if token != s.blank_id:
-                    tokens.append(token)
-                    hidden = np.asarray(result[2], dtype=np.float32)
-                    cell = np.asarray(result[3], dtype=np.float32)
-                    previous = np.array([[token]], dtype=np.int32)
-                elif skip == 0:
-                    emitted = s.max_symbols
-                    break
-                emitted += 1
-                t += skip
-                if skip != 0:
-                    break
-            if emitted == s.max_symbols:
-                t += 1
-
-        decoded: str = str(self.tokenizer.decode(tokens))
-        return decoded
+        """The words of one piece of at most :data:`MAX_PIECE_S`."""
+        result: dict[str, Any] = self.model.transcribe(audio)
+        text: str = str(result["text"]).strip()
+        return text if is_speech(text) else ""
 
 
 @lru_cache(maxsize=1)
 def recognizer() -> Recognizer:
     """The one loaded model, shared by every request, like the lexicon is.
 
-    ONNX Runtime sessions are safe to run from several threads at once, and the
-    decoding state lives in :meth:`Recognizer.text`'s locals.
+    Loading PyTorch takes a few seconds, so it happens once per process.
     """
     if not asr.model_installed():
         raise ValueError(

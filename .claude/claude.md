@@ -125,8 +125,8 @@ as mojibake.
 
 ### The meeting-transcription tab
 
-The third tab turns a recording into `.md` + `.docx` with OpenThai2.1 ASR Edge
-(`iapp/OpenThai2.1-ASR-Edge-20261205`), offline and CPU only. It is split into
+The third tab turns a recording into `.md` + `.docx` with Paxa PoopeyASR-50M
+(`paxalabs/paxa-poopeyasr-50m`, int8 weights), offline and CPU only. It is split into
 three modules so that each import stays honest:
 
 - `thairepair/asr.py`: setup only, **stdlib only**. It finds the packages, the
@@ -148,18 +148,31 @@ Rules that are load-bearing:
   in the serving interpreter instead, bootstrapping pip with `ensurepip` when
   the venv has none. Every distribution there must also be a value in
   `asr.PACKAGES`; a test checks this.
-- **The model is pinned** (`REVISION`, plus `MODEL_FILES` with sizes and
-  sha256). To bump it, take the new hashes from the HF tree API
-  (`lfs.oid`) and hash `meta.json` yourself, because it is not an LFS file.
-  The folder name carries the revision.
-- **The recogniser is our own typed port** of the model repo's
-  `onnx/edge_onnx.py`. Do not import the downloaded file: it is untrusted code
-  and sits outside the type gate. ONNX Runtime has no `py.typed`, so it and
-  SentencePiece load via `importlib.import_module` and their outputs are
-  pinned with `np.asarray(..., dtype=...)`. Do not use `# type: ignore` on the
-  import: under `warn_unused_ignores` it breaks the gate on a machine where the
-  package is missing. That only covers those two. NumPy is typed and imported
-  normally, which is why the gate needs `requirements-asr.txt` installed.
+- **The weights come from Paxa's CDN, not Hugging Face.** The HF repo is
+  gated (sign-up plus token); `weights.paxalabs.com/paxa-poopeyasr-50m/` is
+  not, and is what Paxa's own browser package reads. `MODEL_FILES` pins sizes
+  and sha256: the safetensors hash is the one in the upstream
+  `js/src/fetch.ts`, and `config.json` has none upstream, so hash it yourself.
+  The folder name carries the weights' hash. The CDN 403s urllib's default
+  User-Agent, hence `asr.USER_AGENT`.
+- **The recogniser is the `paxa-poopeyasr` package**, pinned with `==` in
+  `requirements-asr.txt`, loaded with `load(folder, weights="int8",
+  device="cpu")`. Passing a folder is what keeps it off the gated repo. Nothing
+  is imported from the model folder, which is data. The package has no
+  `py.typed`, and PyTorch would drag its whole tree into the gate, so both
+  load via `importlib.import_module` and their outputs are pinned into
+  annotated locals. Do not use `# type: ignore` on the import: under
+  `warn_unused_ignores` it breaks the gate on a machine where the package is
+  missing. NumPy is typed and imported normally, which is why the gate needs
+  `requirements-asr.txt` installed.
+- **PyTorch comes from the CPU index** (`--extra-index-url` in
+  `requirements-asr.txt`). Without it, Linux pip pulls several GB of CUDA.
+- **The model writes a stray mark on silence** (`ะ`, `อ่`). `speech.is_speech()`
+  drops a piece with fewer than two spacing letters; the hiss and silence
+  tests pin it.
+- **The licence asks for credit.** CC BY-SA 4.0: "Paxa PoopeyASR by Paxa
+  Labs" with a link to the model card. It is in the tab, the README and every
+  transcript (`speech.MODEL_LABEL`); keep it there.
 - **Setup also fetches pandoc** when it is missing, because the tab promises a
   `.docx`. This is best effort and outside `ready()`: a pandoc failure costs the
   `.docx`, never the transcript.

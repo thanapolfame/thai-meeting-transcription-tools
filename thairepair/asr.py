@@ -7,14 +7,15 @@ question has to be answerable in a venv that has none of the answers yet.  The
 engine that needs NumPy lives in :mod:`thairepair.speech` and is imported only
 once :func:`ready` says it can be.
 
-- **The packages** in ``requirements-asr.txt``: NumPy, ONNX Runtime,
-  SentencePiece and a bundled ffmpeg.  ``start-gui`` installs
+- **The packages** in ``requirements-asr.txt``: NumPy, PyTorch (CPU build),
+  the ``paxa-poopeyasr`` recogniser and a bundled ffmpeg.  ``start-gui`` installs
   ``requirements.txt`` only when it first builds ``.venv``, so a machine set up
   before this tab existed can never pick them up that way; :func:`install` runs
   pip in the interpreter that is serving the page instead.
-- **The model**: OpenThai2.1 ASR Edge, as the ONNX graphs its authors publish.
-  It is pinned to one revision and every file is checked against its sha256, so
-  what runs is what was tested, and an upstream push cannot change it.  The
+- **The model**: Paxa PoopeyASR-50M's int8 weights, from Paxa Labs' own
+  download folder rather than Hugging Face, where the repository is gated
+  behind a sign-up and a token.  Every file is checked against its sha256, so
+  what runs is what was tested and an upstream change cannot alter it.  The
   files land in ``~/.thairepair/asr`` next to the downloaded pandoc.
 - **pandoc**, optionally, for the ``.docx``.  The tab's whole point is a
   ``.md`` *and* a ``.docx``, so the setup fetches pandoc too when this machine
@@ -26,7 +27,8 @@ once :func:`ready` says it can be.
 
 As with pandoc, **the download is never automatic.**  :func:`install` is reached
 only from the tab's button or ``transcribe.py --install``.  It fetches about
-140 MB of model and 100 MB of packages, and that is the user's decision.  Once it
+60 MB of model and several hundred MB of packages (PyTorch, mostly), and that
+is the user's decision.  Once it
 is done nothing here touches the network again: transcription is offline and
 runs on the CPU.
 """
@@ -47,74 +49,71 @@ from typing import NamedTuple
 
 from . import pandoc
 
-#: The model, pinned.  Edge is the CPU build of OpenThai2.1 ASR: 33 million
-#: parameters, whole-utterance (not streaming), no PyTorch needed.
-REPO = "iapp/OpenThai2.1-ASR-Edge-20261205"
-REVISION = "3791e157165e9f72d1c7010858de5228203be860"
-MODEL_NAME = "OpenThai2.1 ASR Edge"
-MODEL_URL = f"https://huggingface.co/{REPO}"
-LICENSE_URL = f"{MODEL_URL}/blob/{REVISION}/LICENSE"
+#: The model.  Paxa PoopeyASR-50M: 50.5 million parameters, Thai and English,
+#: run on the CPU through the authors' own ``paxa-poopeyasr`` package.
+MODEL_NAME = "Paxa PoopeyASR-50M"
+#: The model card.  CC BY-SA 4.0 asks that users credit "Paxa PoopeyASR by Paxa
+#: Labs" with a link to it, so the tab, the README and every transcript do.
+MODEL_URL = "https://huggingface.co/paxalabs/paxa-poopeyasr-50m"
+LICENSE_URL = "https://creativecommons.org/licenses/by-sa/4.0/"
+ATTRIBUTION = "Paxa PoopeyASR by Paxa Labs"
 
-#: Where the model is kept.  The revision is in the name, so bumping it fetches
-#: a fresh copy beside the old one rather than mixing files from two releases.
-MODEL_DIR = (
-    Path.home() / ".thairepair" / "asr" / f"{REPO.rpartition('/')[2]}-{REVISION[:12]}"
-)
+#: Paxa's download folder, the one their browser package reads.  It needs no
+#: sign-up, unlike the gated Hugging Face repository.  A new release of the
+#: weights goes into a new folder, and the hashes below pin this one regardless.
+WEIGHTS_URL = "https://weights.paxalabs.com/paxa-poopeyasr-50m/"
+
+#: Cloudflare in front of :data:`WEIGHTS_URL` refuses urllib's default
+#: ``Python-urllib/3.x`` with a 403.  A plain client name is enough.
+USER_AGENT = "thairepair"
 
 REQUIREMENTS = Path(__file__).parent.parent / "requirements-asr.txt"
 
 #: Import name → distribution name, for everything in ``requirements-asr.txt``.
 PACKAGES: dict[str, str] = {
     "numpy": "numpy",
-    "onnxruntime": "onnxruntime",
-    "sentencepiece": "sentencepiece",
+    "torch": "torch",
+    "poopeyasr": "paxa-poopeyasr",
     "imageio_ffmpeg": "imageio-ffmpeg",
 }
 
 #: Generous: the downloads are large and a slow office line is the usual case.
 TIMEOUT = 60
 
-#: pip may build nothing here, but it does fetch ~100 MB.
+#: pip may build nothing here, but it fetches a few hundred MB (PyTorch, mostly).
 PIP_TIMEOUT = 30 * 60
 
 
 class ModelFile(NamedTuple):
-    """One file of the pinned revision, with what it must hash to."""
+    """One file of the pinned weights, with what it must hash to."""
 
     name: str
     size: int
     sha256: str
 
 
-#: The TDT head's files: the encoder, the decoder+joint network, the features'
-#: filterbank and window, the tokenizer and the settings.  ``ctc.onnx`` (117 MB)
-#: is the faster, slightly less accurate head, and is deliberately left out.
+#: The int8 weights and the network's settings (which also hold the alphabet).
+#: The weights' hash is the one Paxa's own browser package checks; the
+#: settings carry none upstream, so that hash is our own.  The int8 file reads
+#: as accurately as the 202 MB float32 one (18.07 against 18.10% CER on the
+#: authors' sample of the benchmark).
 MODEL_FILES: tuple[ModelFile, ...] = (
     ModelFile(
-        "encoder.onnx",
-        115283854,
-        "8a0ea0e3d1b840b69cbc2feeabbf00e11a7c15ca9acc5928b88788cdaa7917e1",
+        "model.int8.safetensors",
+        56904080,
+        "7eab7579fcf01491119c088eccef7d009095bb6ff877d77f99d11ffaafef001a",
     ),
     ModelFile(
-        "decoder_joint.onnx",
-        25941828,
-        "e6639872668e2707c9af28f59abca759940e5b5d308972df3fa077d25456c9e2",
+        "config.json",
+        1109,
+        "78358f5c3641330c906baa889367943c5d7d145d3c88a234f4112a7b24c4ca4b",
     ),
-    ModelFile(
-        "frontend.npz",
-        84342,
-        "905b756e42cb3209653588a3f2a35e0f54e7382dfc37c81154526c905742020a",
-    ),
-    ModelFile(
-        "tokenizer.model",
-        41929,
-        "c822212df292d1f21ed12733a45e5c6dc646e9cb566026f88f47ec7827b6f3a6",
-    ),
-    ModelFile(
-        "meta.json",
-        441,
-        "22a041ce7206149c640053c78f77f450bf4eea01fe0b26c244e3e8d884fa143c",
-    ),
+)
+
+#: Where the model is kept.  The weights' hash is in the name, so new weights
+#: land in a fresh folder beside the old one rather than mixing two releases.
+MODEL_DIR = (
+    Path.home() / ".thairepair" / "asr" / f"paxa-poopeyasr-50m-{MODEL_FILES[0].sha256[:12]}"
 )
 
 #: What the button will fetch, for the page to say before it is pressed.
@@ -143,7 +142,7 @@ def model_installed() -> bool:
     """Whether every model file is in place at its published size.
 
     The size is the check here and the hash is checked at download time:
-    hashing 140 MB on every visit to the tab would make the page sluggish to
+    hashing 60 MB on every visit to the tab would make the page sluggish to
     open, and a file that was written whole and then truncated changes size.
     """
     for item in MODEL_FILES:
@@ -220,7 +219,7 @@ def _pip_install(report: Callable[[str], None]) -> None:
             check=False,
         )
 
-    report("กำลังติดตั้งแพ็กเกจ (installing packages, ~100 MB)…")
+    report("กำลังติดตั้งแพ็กเกจ อาจใช้เวลาหลายนาที (installing packages, several hundred MB)…")
     try:
         result = subprocess.run(
             [
@@ -259,7 +258,9 @@ def _download(item: ModelFile, report: Callable[[str], None]) -> None:
     matches, so an interrupted download never leaves a file that
     :func:`model_installed` would accept.
     """
-    url = f"{MODEL_URL}/resolve/{REVISION}/onnx/{item.name}"
+    request = urllib.request.Request(
+        WEIGHTS_URL + item.name, headers={"User-Agent": USER_AGENT}
+    )
     target = MODEL_DIR / item.name
     partial = target.with_name(target.name + ".part")
     digest = hashlib.sha256()
@@ -267,7 +268,7 @@ def _download(item: ModelFile, report: Callable[[str], None]) -> None:
     shown = -1
 
     try:
-        with urllib.request.urlopen(url, timeout=TIMEOUT) as response:
+        with urllib.request.urlopen(request, timeout=TIMEOUT) as response:
             with partial.open("wb") as handle:
                 while chunk := response.read(1024 * 1024):
                     read += len(chunk)

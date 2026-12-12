@@ -14,7 +14,6 @@ from pathlib import Path
 import pytest
 
 pytest.importorskip("numpy")
-pytest.importorskip("onnxruntime")
 
 import numpy as np  # noqa: E402
 import numpy.typing as npt  # noqa: E402
@@ -67,28 +66,18 @@ def test_a_short_recording_is_not_cut() -> None:
     assert speech.split_at_pauses(_tone(20.0)) == []
 
 
-# --- features ---------------------------------------------------------------
+# --- what counts as speech -------------------------------------------------
 
 
-def test_features_have_one_frame_per_hop_and_are_normalised(tmp_path: Path) -> None:
-    """With a stand-in filterbank, so this runs without the model."""
-    rng = np.random.default_rng(0)
-    np.savez(
-        tmp_path / "frontend.npz",
-        fb=rng.random((80, 257)).astype(np.float32),
-        window=np.hanning(400).astype(np.float32),
-    )
-    settings = speech.Settings(
-        n_fft=512, hop=160, win=400, preemph=0.97, log_guard=5.96e-08, mag_power=2.0,
-        blank_id=2048, durations=(0, 1, 2, 3, 4), max_symbols=10,
-        pred_hidden=640, pred_layers=1,
-    )
-    features = speech.Frontend(tmp_path, settings)(_tone(2.0))
+@pytest.mark.parametrize("noise", ["", "ะ", "อ่", " อ ", "่่่"])
+def test_the_models_marks_on_silence_are_not_a_paragraph(noise: str) -> None:
+    """What Paxa writes for digital silence and for a faint hiss."""
+    assert not speech.is_speech(noise)
 
-    assert features.shape == (1, 80, 2 * RATE // 160 + 1)
-    assert features.dtype == np.float32
-    # Zero up to float32 rounding, which a pure tone's wide bands push to ~1e-4.
-    assert np.allclose(features[0].mean(axis=1), 0.0, atol=1e-3)
+
+@pytest.mark.parametrize("words", ["ค่ะ", "ครับ", "ok", "ที่ประชุมมีมติ"])
+def test_a_short_reply_is_still_speech(words: str) -> None:
+    assert speech.is_speech(words)
 
 
 # --- decoding ---------------------------------------------------------------
@@ -146,6 +135,12 @@ def test_junk_is_refused_with_a_reason() -> None:
 @needs_model
 def test_silence_produces_no_paragraphs() -> None:
     assert speech.transcribe(_silence(5.0)) == []
+
+
+@needs_model
+def test_a_faint_hiss_produces_no_paragraphs() -> None:
+    hiss = np.random.default_rng(0).standard_normal(5 * RATE) * 1e-3
+    assert speech.transcribe(np.asarray(hiss, dtype=np.float32)) == []
 
 
 @needs_model

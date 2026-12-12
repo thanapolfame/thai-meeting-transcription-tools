@@ -431,11 +431,10 @@
         <p class="note" style="margin-top:0">ต้องดาวน์โหลดครั้งเดียว หลังจากนั้นถอดเสียงได้โดยไม่ต้องต่ออินเทอร์เน็ต ·
           a one-time download; transcription is offline afterwards.</p>
         <ul class="note" id="asr-needs"></ul>
-        <p class="note">โมเดล <a id="asr-model-link" target="_blank" rel="noopener">OpenThai2.1 ASR Edge</a> ของ iApp
-          Technology ใช้สัญญาอนุญาต <a id="asr-license-link" target="_blank" rel="noopener">OpenThai Community License
-            1.1</a> — ใช้ได้ฟรีสำหรับงานวิจัย การศึกษา และงานส่วนตัว ส่วนงานเชิงพาณิชย์ใช้ฟรีเฉพาะบุคคลหรือองค์กรที่มีรายได้รวมไม่เกิน
-          10 ล้านดอลลาร์สหรัฐต่อปี · free for research and personal use, and commercially for organisations earning
-          USD 10M a year or less.</p>
+        <p class="note">ถอดเสียงด้วย <a id="asr-model-link" target="_blank" rel="noopener">Paxa PoopeyASR by Paxa
+            Labs</a> ใช้สัญญาอนุญาต <a id="asr-license-link" target="_blank" rel="noopener">CC BY-SA 4.0</a> —
+          ใช้ได้ทั้งส่วนตัวและเชิงพาณิชย์ โดยให้เครดิต Paxa Labs · free for personal and commercial use, with credit to
+          Paxa Labs.</p>
         <p><button class="action" id="asr-install">ดาวน์โหลดและติดตั้งระบบถอดเสียง</button></p>
         <p class="note hidden" id="asr-install-status"></p>
       </div>
@@ -711,7 +710,7 @@
       document.getElementById("asr-license-link").href = asr.license_url;
       const needs = [];
       if (asr.missing_packages.length) {
-        needs.push(`แพ็กเกจ Python (ประมาณ 100 MB): ${asr.missing_packages.map(escapeHtml).join(", ")}`);
+        needs.push(`แพ็กเกจ Python (หลายร้อย MB ส่วนใหญ่เป็น PyTorch): ${asr.missing_packages.map(escapeHtml).join(", ")}`);
       }
       if (!asr.docx) needs.push("pandoc สำหรับสร้างไฟล์ .docx (ประมาณ 40 MB)");
       if (!asr.model) needs.push(`โมเดล ${escapeHtml(asr.model_name)} (ประมาณ ${asr.download_mb} MB)`);

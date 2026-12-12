@@ -170,6 +170,14 @@ Rules that are load-bearing:
 - **The model writes a stray mark on silence** (`ะ`, `อ่`). `speech.is_speech()`
   drops a piece with fewer than two spacing letters; the hiss and silence
   tests pin it.
+- **Word boost is vetted before use.** The package drops a term it cannot
+  write (a digit, say) with only a `warnings.warn`, so `Recognizer.usable()`
+  tries each term and `Minutes.ignored` carries the rejects to the CLI and the
+  page. `usable()` reaches into `poopeyasr.boost.Boost` and `Model.chars`,
+  which is safe only because the package is pinned: re-check both when bumping
+  it. Parsing the box (`transcript.boost_terms`) and restoring the user's
+  spelling (`restore_spelling`) are pure text in `transcript.py`, tested
+  without the model. The page sends the box raw as `?boost=`; Python splits it.
 - **The licence asks for credit.** CC BY-SA 4.0: "Paxa PoopeyASR by Paxa
   Labs" with a link to the model card. It is in the tab, the README and every
   transcript (`speech.MODEL_LABEL`); keep it there.

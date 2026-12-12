@@ -204,6 +204,19 @@
       margin-top: .9rem;
     }
 
+    #aboost {
+      width: 100%;
+      box-sizing: border-box;
+      font: inherit;
+      color: inherit;
+      background: transparent;
+      border: 1px solid var(--line);
+      border-radius: 10px;
+      padding: .6rem .75rem;
+      margin-top: .6rem;
+      resize: vertical;
+    }
+
     .queue {
       max-height: 15rem;
       overflow: auto;
@@ -437,6 +450,14 @@
           Paxa Labs.</p>
         <p><button class="action" id="asr-install">ดาวน์โหลดและติดตั้งระบบถอดเสียง</button></p>
         <p class="note hidden" id="asr-install-status"></p>
+      </div>
+
+      <div id="aboost-card" class="card hidden">
+        <label for="aboost"><b>คำเฉพาะ</b> · names and terms <span class="note">(ไม่บังคับ · optional)</span></label>
+        <textarea id="aboost" rows="3" spellcheck="false"
+          placeholder="ชื่อคน ชื่อสินค้า ชื่อโครงการ บรรทัดละคำ หรือคั่นด้วยจุลภาค เช่น สมชาย, Paxa Labs, TikTok"></textarea>
+        <p class="note" style="margin-top:.4rem">ช่วยให้สะกดชื่อเฉพาะได้ถูก และเขียนคำภาษาอังกฤษตามที่พิมพ์ไว้ ·
+          the model favours these where it hears something close. ใช้ตัวเลขไม่ได้ ให้เขียนเป็นคำ</p>
       </div>
 
       <div id="adrop" class="drop hidden" tabindex="0" role="button" aria-label="เลือกไฟล์เสียง">
@@ -697,6 +718,11 @@
     const aresult = document.getElementById("aresult");
     const apreviewCard = document.getElementById("apreview-card");
     const asrMissing = document.getElementById("asr-missing");
+    const aboostCard = document.getElementById("aboost-card");
+    const aboost = document.getElementById("aboost");
+    // The same people and projects come up meeting after meeting: keep the list.
+    aboost.value = localStorage.getItem("thairepair.boost") || "";
+    aboost.addEventListener("input", () => localStorage.setItem("thairepair.boost", aboost.value));
     const asrInstall = document.getElementById("asr-install");
     const asrInstallStatus = document.getElementById("asr-install-status");
 
@@ -706,6 +732,7 @@
     function renderAsr(asr) {
       asrMissing.classList.toggle("hidden", asr.ready);
       adrop.classList.toggle("hidden", !asr.ready);
+      aboostCard.classList.toggle("hidden", !asr.ready);
       document.getElementById("asr-model-link").href = asr.model_url;
       document.getElementById("asr-license-link").href = asr.license_url;
       const needs = [];
@@ -755,7 +782,8 @@
       const timer = setInterval(tick, 1000);
 
       try {
-        const response = await fetch("/transcribe?name=" + encodeURIComponent(file.name),
+        const response = await fetch("/transcribe?name=" + encodeURIComponent(file.name) +
+          "&boost=" + encodeURIComponent(aboost.value),
           { method: "POST", body: file });
         const data = await response.json();
         if (!response.ok) throw new Error(data.error || "เกิดข้อผิดพลาด");
@@ -771,7 +799,8 @@
         document.getElementById("achips").innerHTML =
           `<li class="chip">ความยาว <b>${clock(data.duration)}</b></li>` +
           `<li class="chip">ย่อหน้า <b>${data.segments}</b></li>` +
-          `<li class="chip">ใช้เวลา <b>${data.elapsed} วินาที</b></li>`;
+          `<li class="chip">ใช้เวลา <b>${data.elapsed} วินาที</b></li>` +
+          (data.boosted.length ? `<li class="chip">คำเฉพาะ <b>${data.boosted.length}</b></li>` : "");
         document.getElementById("afiles").innerHTML = outputs.map(([name, url], i) =>
           `<a class="dl${i ? " ghost" : ""}" href="${url}" download="${escapeHtml(name)}">${escapeHtml(name)}</a>`
         ).join("");
@@ -779,6 +808,10 @@
           `${escapeHtml(file.name)} · ถ้าเบราว์เซอร์ไม่ดาวน์โหลดให้อัตโนมัติ ให้กดที่ชื่อไฟล์ด้านบน` +
           (data.docx === null
             ? `<br><span class="err">ไม่ได้สร้าง .docx เพราะยังไม่มี pandoc — นำไฟล์ .md นี้ไปวางที่แท็บแปลงไฟล์เพื่อแปลงเป็น .docx</span>`
+            : "") +
+          (data.ignored.length
+            ? `<br><span class="err">ไม่ได้ใช้คำเฉพาะ ${data.ignored.map(escapeHtml).join(", ")} ` +
+              `เพราะโมเดลเขียนตัวเลขหรืออักขระบางตัวไม่ได้ ให้เขียนเป็นคำแทน</span>`
             : "");
         aresult.classList.remove("hidden");
 

@@ -79,6 +79,13 @@ laptop. The transcript is split into paragraphs at the speakers' pauses, each
 stamped with the time it starts (`**[00:12:34]**`), so a passage can be checked
 against the recording.
 
+The **names and terms** box above the drop zone (*คำเฉพาะ*) lists people,
+products and projects the model should favour where it hears something close,
+one per line or separated by commas. English terms also come back spelled as
+typed (`TikTok`, not the model's `tiktok`). The page remembers the list between
+visits. The model cannot write digits, so a term like `GPT-4` is skipped and
+the page says so; write the number as words instead.
+
 The recogniser is [Paxa PoopeyASR by Paxa Labs](https://huggingface.co/paxalabs/paxa-poopeyasr-50m):
 50.5 million parameters, Thai and English, run on the CPU through PyTorch with
 its int8 weights. What it writes is plain Thai, with English words in lowercase
@@ -154,6 +161,7 @@ nor `.docx`, so a batch job can tell a setup problem from a bad input.
 .venv/bin/python transcribe.py --install      # once per machine, pandoc included
 .venv/bin/python transcribe.py meeting.m4a    # -> meeting.md, meeting.docx
 .venv/bin/python transcribe.py meeting.m4a -o notes.md --no-docx
+.venv/bin/python transcribe.py meeting.m4a --boost "Paxa Labs" สมชาย TikTok
 ```
 
 Exit status is `3` when the setup has not been done, and `4` when the `.md` was

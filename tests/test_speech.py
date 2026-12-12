@@ -162,3 +162,27 @@ def test_spoken_thai_is_transcribed(tmp_path: Path) -> None:
     assert minutes.segments == 1
     assert "ที่ประชุม" in minutes.markdown
     assert "งบประมาณ" in minutes.markdown
+
+
+@needs_model
+@pytest.mark.skipif(shutil.which("say") is None, reason="needs macOS speech synthesis")
+def test_boost_terms_come_back_as_typed_and_unwritable_ones_are_reported(
+    tmp_path: Path,
+) -> None:
+    voices = subprocess.run(["say", "-v", "?"], capture_output=True, text=True).stdout
+    if "th_TH" not in voices:
+        pytest.skip("no Thai voice installed")
+    voice = next(line.split()[0] for line in voices.splitlines() if "th_TH" in line)
+    recording = tmp_path / "meeting.aiff"
+    subprocess.run(
+        ["say", "-v", voice, "-o", str(recording), "เราจะลงโฆษณาบน TikTok เดือนหน้า"],
+        check=True,
+    )
+
+    minutes = speech.transcribe_recording(
+        recording.read_bytes(), "meeting.aiff", boost=["TikTok", "GPT-4"]
+    )
+
+    assert minutes.boosted == ["TikTok"]
+    assert minutes.ignored == ["GPT-4"]
+    assert "TikTok" in minutes.markdown.split("## บทถอดความ")[1]

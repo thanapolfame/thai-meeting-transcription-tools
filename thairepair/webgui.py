@@ -45,6 +45,7 @@ from . import asr, pandoc
 from .convert import DOCX_TYPE, MARKDOWN_TYPE, docx_to_md, has_media, md_to_docx
 from .lexicon import default_lexicon
 from .repair import Change, load_overrides, repair_text, report_csv
+from .transcript import boost_terms
 from .spellcheck import Misspelling, find_misspellings, spell_report_csv
 
 PAGE = Path(__file__).with_name("webgui.html")
@@ -167,8 +168,12 @@ def convert_upload(raw: bytes, name: str) -> tuple[bytes, str, str]:
     )
 
 
-def transcribe_upload(raw: bytes, name: str) -> dict[str, Any]:
-    """Transcribe one uploaded recording and build the JSON payload for the page."""
+def transcribe_upload(raw: bytes, name: str, boost: str = "") -> dict[str, Any]:
+    """Transcribe one uploaded recording and build the JSON payload for the page.
+
+    ``boost`` is the page's names-and-terms box as typed; parsing it is
+    Python's job, not the page's.
+    """
     if not raw:
         raise ValueError("ไฟล์ว่างเปล่า (the upload is empty)")
     if not asr.ready():
@@ -180,7 +185,7 @@ def transcribe_upload(raw: bytes, name: str) -> dict[str, Any]:
     # able to start without, and the repair tab must never pay for.
     from . import speech
 
-    minutes = speech.transcribe_recording(raw, name)
+    minutes = speech.transcribe_recording(raw, name, boost=boost_terms(boost))
     stem = name.rpartition(".")[0] or name
 
     # ``None``, not an error, when pandoc is missing: the .md is the transcript
@@ -196,6 +201,8 @@ def transcribe_upload(raw: bytes, name: str) -> dict[str, Any]:
         "duration": round(minutes.duration, 1),
         "segments": minutes.segments,
         "elapsed": round(minutes.elapsed, 1),
+        "boosted": minutes.boosted,
+        "ignored": minutes.ignored,
     }
 
 
@@ -245,6 +252,13 @@ def _upload_name(params: Mapping[str, list[str]]) -> str:
         raise ValueError("ไม่ทราบชื่อไฟล์ (the upload carried no file name)")
     name: str = names[0]
     return name
+
+
+def _boost_param(params: Mapping[str, list[str]]) -> str:
+    """The meeting tab's names-and-terms box, as typed; empty when absent."""
+    values: list[str] = params.get("boost", [])
+    raw: str = values[0] if values else ""
+    return raw
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -299,7 +313,7 @@ class Handler(BaseHTTPRequestHandler):
                 self._send_json(HTTPStatus.OK, repair_upload(raw, params))
             elif url.path == "/transcribe":
                 self._send_json(
-                    HTTPStatus.OK, transcribe_upload(raw, _upload_name(params))
+                    HTTPStatus.OK, transcribe_upload(raw, _upload_name(params), _boost_param(params))
                 )
             else:
                 self._send_converted(raw, params)

@@ -23,6 +23,8 @@ import os
 import subprocess
 import tempfile
 import time
+import warnings
+from collections.abc import Sequence
 from datetime import datetime
 from functools import lru_cache
 from itertools import pairwise
@@ -33,7 +35,7 @@ import numpy as np
 import numpy.typing as npt
 
 from . import asr
-from .transcript import Segment, render_markdown
+from .transcript import Segment, render_markdown, restore_spelling
 
 #: Mono float32 samples at :data:`SAMPLE_RATE`.
 type Audio = npt.NDArray[np.float32]
@@ -81,9 +83,33 @@ class Recognizer:
         # so a machine with a GPU build of PyTorch behaves like every other.
         self.model: Any = poopeyasr.load(str(folder), weights="int8", device="cpu")
 
-    def text(self, audio: Audio) -> str:
-        """The words of one piece of at most :data:`MAX_PIECE_S`."""
-        result: dict[str, Any] = self.model.transcribe(audio)
+    def usable(self, terms: Sequence[str]) -> tuple[list[str], list[str]]:
+        """Split boost terms into those the model can write and those it cannot.
+
+        A term with a character outside the model's alphabet (a digit, a
+        letter of a third script) can never appear in its output.  The package
+        leaves such a term out with only a Python warning, which a person at
+        the page would never see, so each is tried here and the verdict kept.
+        ``poopeyasr.boost.Boost`` and ``Model.chars`` are internals, which is
+        acceptable only because ``requirements-asr.txt`` pins the version.
+        """
+        boost = importlib.import_module("poopeyasr.boost")
+        chars: list[str] = list(self.model.model.chars)
+        kept: list[str] = []
+        dropped: list[str] = []
+        for term in terms:
+            with warnings.catch_warnings(record=True) as caught:
+                warnings.simplefilter("always")
+                boost.Boost([term], chars)
+            (dropped if caught else kept).append(term)
+        return kept, dropped
+
+    def text(self, audio: Audio, boost: Sequence[str] = ()) -> str:
+        """The words of one piece of at most :data:`MAX_PIECE_S`.
+
+        ``boost`` must already have been through :meth:`usable`.
+        """
+        result: dict[str, Any] = self.model.transcribe(audio, boost=list(boost) or None)
         text: str = str(result["text"]).strip()
         return text if is_speech(text) else ""
 
@@ -227,8 +253,11 @@ def split_at_pauses(
     return cuts
 
 
-def transcribe(audio: Audio) -> list[Segment]:
-    """Recognise a whole recording, one piece per pause-bounded stretch."""
+def transcribe(audio: Audio, boost: Sequence[str] = ()) -> list[Segment]:
+    """Recognise a whole recording, one piece per pause-bounded stretch.
+
+    ``boost`` must already have been through :meth:`Recognizer.usable`.
+    """
     model = recognizer()
     limit = int(MAX_PIECE_S * SAMPLE_RATE)
     cuts = split_at_pauses(audio) if len(audio) > limit else []
@@ -238,7 +267,7 @@ def transcribe(audio: Audio) -> list[Segment]:
     for start, end in pairwise(bounds):
         if end - start < MIN_PIECE_SAMPLES:
             continue
-        text = model.text(audio[start:end]).strip()
+        text = restore_spelling(model.text(audio[start:end], boost).strip(), boost)
         if text:
             segments.append(Segment(start / SAMPLE_RATE, end / SAMPLE_RATE, text))
     return segments
@@ -251,17 +280,28 @@ class Minutes(NamedTuple):
     duration: float
     segments: int
     elapsed: float
+    #: The boost terms used, and those left out because the model cannot write
+    #: them; the caller tells the user about the second list.
+    boosted: list[str]
+    ignored: list[str]
 
 
-def transcribe_recording(raw: bytes, source: str, when: datetime | None = None) -> Minutes:
+def transcribe_recording(
+    raw: bytes,
+    source: str,
+    when: datetime | None = None,
+    boost: Sequence[str] = (),
+) -> Minutes:
     """The whole pipeline, bytes in, Markdown out.
 
     Both the GUI and ``transcribe.py`` come through here, so they produce the
-    same ``.md`` from the same recording.
+    same ``.md`` from the same recording.  ``boost`` is names and terms to
+    favour, as :func:`thairepair.transcript.boost_terms` parses them.
     """
     began = time.perf_counter()
+    boosted, ignored = recognizer().usable(boost)
     audio = decode_audio(raw)
-    segments = transcribe(audio)
+    segments = transcribe(audio, boosted)
     duration = len(audio) / SAMPLE_RATE
     markdown = render_markdown(
         segments,
@@ -269,5 +309,8 @@ def transcribe_recording(raw: bytes, source: str, when: datetime | None = None) 
         duration=duration,
         model=MODEL_LABEL,
         when=when if when is not None else datetime.now(),
+        boost=boosted,
     )
-    return Minutes(markdown, duration, len(segments), time.perf_counter() - began)
+    return Minutes(
+        markdown, duration, len(segments), time.perf_counter() - began, boosted, ignored
+    )

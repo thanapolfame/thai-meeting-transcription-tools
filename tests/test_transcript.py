@@ -15,7 +15,16 @@ from typing import Any
 import pytest
 
 from thairepair import asr, pandoc, webgui
-from thairepair.transcript import Segment, clock, escape, render_markdown
+from thairepair.transcript import (
+    MAX_BOOST_TERMS,
+    Segment,
+    boost_terms,
+    clock,
+    escape,
+    render_markdown,
+    restore_spelling,
+    spoken_form,
+)
 
 WHEN = datetime(2026, 12, 11, 9, 30)
 
@@ -59,6 +68,61 @@ def test_each_segment_is_a_timestamped_paragraph() -> None:
 def test_a_recording_with_no_speech_says_so() -> None:
     text = render_markdown([], source="silence.wav", duration=5.0, model="m", when=WHEN)
     assert "ไม่พบเสียงพูด" in text
+
+
+def test_boost_terms_are_named_in_the_details() -> None:
+    text = render_markdown(
+        [], source="m.wav", duration=1.0, model="m", when=WHEN, boost=["สมชาย", "TikTok"]
+    )
+    assert "| คำเฉพาะที่เน้น | สมชาย, TikTok |" in text
+
+
+def test_without_boost_terms_there_is_no_such_row() -> None:
+    text = render_markdown([], source="m.wav", duration=1.0, model="m", when=WHEN)
+    assert "คำเฉพาะ" not in text
+
+
+# --- word boost -------------------------------------------------------------
+
+
+def test_boost_terms_split_on_lines_and_commas() -> None:
+    raw = "สมชาย, Paxa  Labs\n\n  TikTok ,\npaxa labs\n"
+    assert boost_terms(raw) == ["สมชาย", "Paxa Labs", "TikTok"]
+
+
+def test_no_boost_terms_is_an_empty_list() -> None:
+    assert boost_terms("") == []
+    assert boost_terms(" ,\n ") == []
+
+
+def test_too_many_boost_terms_are_refused() -> None:
+    with pytest.raises(ValueError, match="at most"):
+        boost_terms(",".join(f"term{i}" for i in range(MAX_BOOST_TERMS + 1)))
+
+
+def test_an_overlong_boost_term_is_refused() -> None:
+    with pytest.raises(ValueError, match="characters"):
+        boost_terms("ก" * 41)
+
+
+@pytest.mark.parametrize(
+    ("term", "heard"),
+    [("TikTok", "tiktok"), ("Wi-Fi", "wi fi"), ("McDonald's", "mcdonald's"), ("สมชาย", "สมชาย")],
+)
+def test_spoken_form_is_how_the_model_writes_a_term(term: str, heard: str) -> None:
+    assert spoken_form(term) == heard
+
+
+def test_the_users_spelling_is_restored_for_whole_words_only() -> None:
+    text = "ลงโฆษณาบนfacebookและtiktok ส่วน tiktoker ไม่เกี่ยว ใช้ wi fi ฟรี"
+    assert restore_spelling(text, ["Facebook", "TikTok", "Wi-Fi"]) == (
+        "ลงโฆษณาบนFacebookและTikTok ส่วน tiktoker ไม่เกี่ยว ใช้ Wi-Fi ฟรี"
+    )
+
+
+def test_thai_terms_never_change_the_text() -> None:
+    text = "สมชายและสมหญิง"
+    assert restore_spelling(text, ["สมชาย"]) == text
 
 
 def test_a_name_without_an_extension_is_its_own_title() -> None:

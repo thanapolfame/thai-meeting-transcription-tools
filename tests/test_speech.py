@@ -6,8 +6,10 @@ it, decoding needs ffmpeg and recognition needs the downloaded model, and each
 of those tests skips on its own when its piece is missing.
 """
 
+import os
 import shutil
 import subprocess
+import sys
 import wave
 from pathlib import Path
 
@@ -99,6 +101,34 @@ def test_junk_is_refused_with_a_reason() -> None:
 
 
 # --- recognition ------------------------------------------------------------
+
+
+@needs_model
+def test_the_model_loads_its_thai_characters_whatever_the_locale() -> None:
+    """Windows reads a bare ``open()`` as cp1252/cp874, where the package's
+    config read raised "'charmap' codec can't decode byte 0x81".  A Latin-1
+    locale stands in for it here: there the same read succeeds but garbles."""
+    script = (
+        "import locale\n"
+        "from thairepair import asr, speech\n"
+        "print(locale.getencoding())\n"
+        "chars = speech.Recognizer(asr.MODEL_DIR, 1).model.model.chars\n"
+        "print('ก' in chars and 'ฮ' in chars)\n"
+    )
+    env = {**os.environ, "LC_ALL": "en_US.ISO8859-1", "PYTHONUTF8": "0"}
+    result = subprocess.run(
+        [sys.executable, "-c", script],
+        env=env,
+        capture_output=True,
+        encoding="utf-8",
+        errors="replace",
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    encoding, loaded = result.stdout.split()
+    if encoding.lower().replace("-", "") == "utf8":
+        pytest.skip("no non-UTF-8 locale on this machine")
+    assert loaded == "True"
 
 
 @needs_model

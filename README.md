@@ -124,8 +124,8 @@ python3.13 -m venv .venv && .venv/bin/pip install -r requirements.txt
 ```
 
 With no `-o` the repaired text goes to stdout, so it pipes. Exit status is `1`
-when anything was left unresolved, so a batch job can gate on the review queue
-without losing the output.
+when anything is on the review queue (`unresolved` or `review` rows), so a batch
+job can gate on it without losing the output.
 
 | flag | effect |
 | --- | --- |
@@ -136,6 +136,7 @@ without losing the output.
 | `--no-collapse-spaces` | keep the token spacing on lines spaced between every word |
 | `--no-yamok` | leave a repeated word spelled out instead of folding it to ๆ (`เร็วเร็ว` → `เร็ว ๆ`) |
 | `--no-replace` | skip the curated find-and-replace corpora in `resource/` |
+| `--no-number-words` | leave numbers spelled out in words (`สามร้อยหกสิบ`) instead of writing them as digits |
 | `--no-space-numbers` | leave genuine numbers flush against Thai text (`ได้18ท่าน`) |
 | `--spell-report FILE` | additionally write a CSV of words in the output that are not in the Thai lexicon |
 
@@ -271,20 +272,38 @@ through untouched.
 
 Before the digit tier there is one more repair: **stranded magnitude words**.
 The ITN step sometimes converted the tail of a numeral but not its head, leaving
-`มากกว่าพัน 200 ทุน` where `มากกว่า 1,200 ทุน` belongs, or `ร้อย46` for `146`.
-The two are folded together when the digits occupy the magnitude immediately
-below — the canonical spoken form, พันสองร้อย or ร้อยสี่สิบหก.
+`มากกว่าพัน 200 ทุน` where `มากกว่า 1,200 ทุน` belongs, `ร้อย46` for `146`, or
+`สามร้อย60` / `3ร้อย60` for `360`. The pieces are read as one numeral (magnitudes
+descending, each with an optional coefficient) and folded together when the
+digits occupy the magnitude immediately below — the canonical spoken form,
+พันสองร้อย or ร้อยสี่สิบหก.
 
 Everything else is refused and queued for review rather than guessed at:
 
 | case | why it is refused |
 | --- | --- |
 | `หมื่น 5`, `ล้าน 6`, `พัน 2` | colloquial shorthand — หมื่นห้า is 15,000, not 10,005; ล้านหก is 1,600,000, not 1,000,006; and ร้อยห้า is heard as both 105 and 150 |
-| `สองพัน 200` | the magnitude already has a coefficient, so its head is not an implicit one |
+| `สองสามร้อย` | a digit word flush against the numeral: "two or three hundred", not a figure |
 | `ล้าน93 ล้าน` | a magnitude *after* the digits makes them its coefficient — two separate quantities, not 1,000,093 (skipped silently, since nothing is wrong with it) |
 
 Getting a figure wrong in a budget transcript is worse than leaving it as the
 speaker said it, so no ambiguous reading is ever applied.
+
+The same reader handles **numbers spelled out in words**, which is how the
+speech model writes every number: `หมุนสามร้อยหกสิบองศา` -> `หมุน 360 องศา`. It
+also takes `้อย` as ร้อย straight after a digit word, because the model drops
+that ร (`สาม้อยหกสิบ`). The pass runs after the space repairs, so an over-spaced
+`สาม ร้อย หก สิบ` is closed up first, and only a numeral of at least two pieces
+that starts and ends on a word boundary is converted. Number words inside other
+words (`สามารถ`, `พันธุ์`, `เก้าอี้`, `สิบเอก`), a lone `สาม` or `ร้อย` (as in
+`ร้อยละ`), and the province `ร้อยเอ็ด` stay words; the ambiguous readings above
+are queued for review exactly as before. Disable with `--no-number-words`.
+
+A spelled-out numeral whose value could be a **year** — 1900–2100 (ค.ศ.) or
+2400–2700 (พ.ศ.) — is written without a group separator and queued for review
+with confidence `review`: `ปีสองพันห้าร้อยหกสิบแปด` -> `ปี 2568`, but the same
+words could be 2,568 baht, and only a reader can tell. The edit is applied; the
+page's review list shows it as `สองพันห้าร้อยหกสิบแปด → 2568`.
 
 Then, last, **spacing**: every digit still standing is by now a genuine number,
 so any that is flush against Thai text gets separated from it — `ได้18ท่าน` ->
@@ -335,7 +354,8 @@ with nothing to attach to is not a valid syllable.
 ## Report
 
 `--report` writes `line,col,before,after,confidence,rule`, one row per decision,
-including the `unresolved` non-edits. Line numbers are exact; columns can drift
+including the `unresolved` non-edits and the `review` edits a human should
+confirm. Line numbers are exact; columns can drift
 a few characters on lines with multiple repairs, since earlier replacements
 change the offsets.
 

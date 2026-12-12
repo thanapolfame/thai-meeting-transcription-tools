@@ -104,11 +104,12 @@ def repair_upload(raw: bytes, params: Mapping[str, list[str]]) -> dict[str, Any]
         do_collapse_spaces=_flag(params, "collapse_spaces", True),
         do_replace=_flag(params, "replace", True),
         do_yamok=_flag(params, "yamok", True),
+        do_number_words=_flag(params, "number_words", True),
         do_space_numbers=_flag(params, "space_numbers", True),
     )
 
     counts: Counter[str] = Counter(
-        change.rule if change.applied else "unresolved" for change in changes
+        "unresolved" if change.needs_review else change.rule for change in changes
     )
 
     # Off by default: on a long transcript it is the slowest thing here, and it
@@ -226,9 +227,13 @@ def asr_capabilities() -> dict[str, Any]:
 def _unresolved_preview(changes: list[Change]) -> list[dict[str, Any]]:
     """The review queue, capped — the page shows it, it does not page through it."""
     return [
-        {"line": change.line, "before": change.before}
+        {
+            "line": change.line,
+            "before": change.before,
+            "after": change.after if change.applied else "",
+        }
         for change in changes
-        if not change.applied
+        if change.needs_review
     ][:50]
 
 
